@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Budget Planner</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300..700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged }
+      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+    import { getFirestore, doc, setDoc, getDoc, onSnapshot }
+      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBv1qWf2QbyYlue3lm-Jv4vHSDfSPXrfKA",
+      authDomain: "budget-planner-57852.firebaseapp.com",
+      projectId: "budget-planner-57852",
+      storageBucket: "budget-planner-57852.firebasestorage.app",
+      messagingSenderId: "992047599977",
+      appId: "1:992047599977:web:deeafed99f9ab68fa3adf8",
+      measurementId: "G-3C4Y3SRLQN"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    let currentUser = null;
+    let data = {};
+    let currentMonth = 'May 2026';
+
+    // ─── AUTH STATE ───────────────────────────────────────────────
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        currentUser = user;
+        document.getElementById('auth-screen').style.display = 'none';
+        document.getElementById('app-screen').style.display = 'flex';
+        document.getElementById('user-email').textContent = user.email;
+        await loadFromFirestore();
+        renderOverview();
+      } else {
+        currentUser = null;
+        document.getElementById('auth-screen').style.display = 'flex';
+        document.getElementById('app-screen').style.display = 'none';
+      }
+    });
+
+    // ─── FIRESTORE SAVE/LOAD ──────────────────────────────────────
+    async function saveToFirestore() {
+      if (!currentUser) return;
+      await setDoc(doc(db, 'users', currentUser.uid), { data, lastUpdated: new Date().toISOString() });
+    }
+
+    async function loadFromFirestore() {
+      if (!currentUser) return;
+      const snap = await getDoc(doc(db, 'users', currentUser.uid));
+      if (snap.exists()) {
+        const saved = snap.data();
+        if (saved.data) {
+          Object.keys(saved.data).forEach(m => { data[m] = saved.data[m]; });
+        }
+      }
+    }
+
+    // ─── AUTH FUNCTIONS ────────────────────────────────────────────
+    window.doLogin = async () => {
+      const email = document.getElementById('auth-email').value.trim();
+      const pass = document.getElementById('auth-pass').value;
+      const err = document.getElementById('auth-error');
+      err.textContent = '';
+      try {
+        await signInWithEmailAndPassword(auth, email, pass);
+      } catch(e) {
+        err.textContent = e.message.replace('Firebase: ','');
+      }
+    };
+
+    window.doRegister = async () => {
+      const email = document.getElementById('auth-email').value.trim();
+      const pass = document.getElementById('auth-pass').value;
+      const err = document.getElementById('auth-error');
+      err.textContent = '';
+      if (pass.length < 6) { err.textContent = 'Password must be at least 6 characters.'; return; }
+      try {
+        await createUserWithEmailAndPassword(auth, email, pass);
+      } catch(e) {
+        err.textContent = e.message.replace('Firebase: ','');
+      }
+    };
+
+    window.doLogout = async () => {
+      await signOut(auth);
+    };
+
+    // ─── DATA HELPERS ─────────────────────────────────────────────
+    function getMonthData(m) {
+      if (!data[m]) data[m] = { income: [], fixed: [], daily: [] };
+      return data[m];
+    }
+
+    function fmt(n) { return '€' + (n||0).toFixed(2); }
+    function todayStr() { return new Date().toISOString().split('T')[0]; }
+
+    function totals(m) {
+      const d = getMonthData(m);
+      const income = d.income.reduce((s,e)=>s+e.amount,0);
+      const fixed = d.fixed.reduce((s,e)=>s+e.amount,0);
+      const daily = d.daily.reduce((s,e)=>s+e.amount,0);
+      return { income, fixed, daily, totalExpense: fixed+daily, balance: income-fixed-daily };
+    }
+
+    // ─── NAVIGATION ────────────────────────────────────────────────
+    window.navigate = (page) => {
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      document.getElementById('page-'+page).classList.add('active');
+      document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.nav-item').forEach(b => {
+        if (b.getAttribute('onclick') && b.getAttribute('onclick').includes("'"+page+"'")) b.classList.add('active');
+      });
+      document.getElementById('page-title').textContent = page[0].toUpperCase()+page.slice(1).replace('-',' ');
+      const today = todayStr();
+      ['income-date','fixed-date','daily-date'].forEach(id => {
+        const el = document.getElementById(id); if (el && !el.value) el.value = today;
+      });
+      if (page==='overview') renderOverview();
+      if (page==='income') renderTable('income');
+      if (page==='fixed') renderTable('fixed');
+      if (page==='daily') renderTable('daily');
+      if (page==='analytics') renderAnalytics();
+    };
+
+    window.changeMonth = (m) => {
+      currentMonth = m;
+      document.getElementById('overview-heading').textContent = m + ' — Budget Overview';
+      renderOverview();
+    };
+
+    // ─── RENDER OVERVIEW ───────────────────────────────────────────
+    function renderOverview() {
+      const t = totals(currentMonth);
+      document.getElementById('kpi-income').textContent = fmt(t.income);
+      document.getElementById('kpi-fixed').textContent = fmt(t.fixed);
+      document.getElementById('kpi-daily').textContent = fmt(t.daily);
+      const balEl = document.getElementById('kpi-balance');
+      balEl.textContent = fmt(t.balance);
+      balEl.className = 'card-value ' + (t.balance >= 0 ? 'positive' : 'negative');
+      const d = getMonthData(currentMonth);
+      const db = d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+      const exp = d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+      const cash = d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+      const bankEl = document.getElementById('bank-breakdown');
+      if (bankEl) bankEl.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px">
+          <div style="display:flex;justify-content:space-between"><span>🏦 Deutsche Bank</span><span class="mono" style="color:#f97373">-${fmt(db)}</span></div>
+          <div style="display:flex;justify-content:space-between"><span>💳 Expatrio</span><span class="mono" style="color:#f97373">-${fmt(exp)}</span></div>
+          <div style="display:flex;justify-content:space-between"><span>💵 Cash</span><span class="mono" style="color:#f97373">-${fmt(cash)}</span></div>
+        </div>`;
+    }
+
+    // ─── RENDER TABLE ─────────────────────────────────────────────
+    function renderTable(section) {
+      const d = getMonthData(currentMonth)[section];
+      const tbody = document.getElementById(section+'-table');
+      const empty = document.getElementById(section+'-empty');
+      if (!d.length) { tbody.innerHTML=''; if(empty) empty.style.display='block'; return; }
+      if (empty) empty.style.display='none';
+      tbody.innerHTML = d.map((e,i) => {
+        const bankCell = section==='daily' ? `<td><span style="font-size:11px;padding:2px 7px;border-radius:999px;background:${e.bank==='Deutsche Bank'?'#0f172a':e.bank==='Expatrio'?'#1a1a2e':'#1f2937'};color:${e.bank==='Deutsche Bank'?'#60a5fa':e.bank==='Expatrio'?'#a78bfa':'#9ca3af'}">${e.bank||''}</span></td>` : '';
+        const amtClass = section==='income'?'amount-pos':'amount-neg';
+        const prefix = section==='income'?'+':'-';
+        return `<tr>
+          <td>${e.date}</td><td>${e.desc}</td><td>${e.category}</td>${bankCell}
+          <td style="text-align:right" class="mono ${amtClass}">${prefix}${fmt(e.amount)}</td>
+          <td><button onclick="deleteEntry('${section}',${i})" style="background:#3f0f1f;color:#fca5a5;border:none;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:11px">✕</button></td>
+        </tr>`;
+      }).join('');
+    }
+
+    window.deleteEntry = async (section, idx) => {
+      getMonthData(currentMonth)[section].splice(idx, 1);
+      renderTable(section);
+      renderOverview();
+      await saveToFirestore();
+    };
+
+    // ─── ADD FUNCTIONS ────────────────────────────────────────────
+    window.addIncome = async () => {
+      const date = document.getElementById('income-date').value || todayStr();
+      const type = document.getElementById('income-type').value;
+      const desc = document.getElementById('income-desc').value || type;
+      const amount = parseFloat(document.getElementById('income-amount').value);
+      if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
+      getMonthData(currentMonth).income.push({ date, category: type, desc, amount });
+      document.getElementById('income-amount').value='';
+      document.getElementById('income-desc').value='';
+      renderTable('income'); renderOverview();
+      await saveToFirestore();
+    };
+
+    window.addFixed = async () => {
+      const date = document.getElementById('fixed-date').value || todayStr();
+      const cat = document.getElementById('fixed-category').value;
+      const desc = document.getElementById('fixed-desc').value || cat;
+      const amount = parseFloat(document.getElementById('fixed-amount').value);
+      if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
+      getMonthData(currentMonth).fixed.push({ date, category: cat, desc, amount });
+      document.getElementById('fixed-amount').value='';
+      document.getElementById('fixed-desc').value='';
+      renderTable('fixed'); renderOverview();
+      await saveToFirestore();
+    };
+
+    window.addDaily = async () => {
+      const date = document.getElementById('daily-date').value || todayStr();
+      const cat = document.getElementById('daily-category').value;
+      const bank = document.getElementById('daily-bank').value;
+      const desc = document.getElementById('daily-desc').value || cat;
+      const amount = parseFloat(document.getElementById('daily-amount').value);
+      if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
+      getMonthData(currentMonth).daily.push({ date, category: cat, bank, desc, amount });
+      document.getElementById('daily-amount').value='';
+      document.getElementById('daily-desc').value='';
+      renderTable('daily'); renderOverview();
+      await saveToFirestore();
+    };
+
+    // ─── ANALYTICS ───────────────────────────────────────────────
+    let doughnut, bankChart;
+    window.renderAnalytics = function() {
+      const t = totals(currentMonth);
+      const d = getMonthData(currentMonth);
+      const ctx = document.getElementById('doughnut-chart');
+      if (ctx) {
+        const catTotals = {};
+        d.daily.forEach(e=>{ catTotals[e.category]=(catTotals[e.category]||0)+e.amount; });
+        d.fixed.forEach(e=>{ catTotals[e.category]=(catTotals[e.category]||0)+e.amount; });
+        const palette=['#4f46e5','#ea580c','#22c55e','#eab308','#3b82f6','#ec4899','#14b8a6','#f97316','#8b5cf6','#06b6d4','#84cc16','#f43f5e'];
+        if(doughnut) doughnut.destroy();
+        doughnut = new Chart(ctx,{
+          type:'doughnut',
+          data:{labels:Object.keys(catTotals).length?Object.keys(catTotals):['No data'],datasets:[{data:Object.values(catTotals).length?Object.values(catTotals):[1],backgroundColor:palette,borderWidth:0}]},
+          options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#9ca3af',font:{size:11},boxWidth:12}}}}
+        });
+      }
+      const bctx = document.getElementById('bank-chart');
+      if(bctx){
+        const db=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+        const exp=d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+        const cash=d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+        if(bankChart) bankChart.destroy();
+        bankChart=new Chart(bctx,{
+          type:'doughnut',
+          data:{labels:['Deutsche Bank','Expatrio','Cash'],datasets:[{data:[db||0,exp||0,cash||0],backgroundColor:['#3b82f6','#8b5cf6','#6b7280'],borderWidth:0}]},
+          options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#9ca3af',font:{size:11},boxWidth:12}}}}
+        });
+      }
+      const summary=document.getElementById('analytics-summary');
+      if(summary){
+        const db2=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+        const exp2=d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+        const cash2=d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+        summary.innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px;margin-top:8px">
+          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Income</div><div class="mono" style="font-size:18px;color:#22c55e">${fmt(t.income)}</div></div>
+          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Expenses</div><div class="mono" style="font-size:18px;color:#f97373">${fmt(t.totalExpense)}</div></div>
+          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Balance</div><div class="mono" style="font-size:18px;color:${t.balance>=0?'#22c55e':'#f97373'}">${fmt(t.balance)}</div></div>
+          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Deutsche Bank</div><div class="mono" style="font-size:18px;color:#60a5fa">${fmt(db2)}</div></div>
+          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Expatrio</div><div class="mono" style="font-size:18px;color:#a78bfa">${fmt(exp2)}</div></div>
+          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Cash</div><div class="mono" style="font-size:18px;color:#9ca3af">${fmt(cash2)}</div></div>
+        </div>`;
+      }
+    };
+
+    window.addEventListener('DOMContentLoaded', () => {
+      const today = todayStr();
+      ['income-date','fixed-date','daily-date'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=today; });
+    });
+  </script>
+  <style>
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    body{min-height:100vh;font-family:'Inter',sans-serif;font-size:14px;color:#e5e7eb;background:#050505;line-height:1.6}
+    button{cursor:pointer;border:none;background:none;font:inherit;color:inherit}
+    input,select{font:inherit;color:inherit}
+
+    /* AUTH SCREEN */
+    #auth-screen{display:flex;align-items:center;justify-content:center;min-height:100vh;background:#050505}
+    .auth-box{background:#0a0a0a;border:1px solid #1f1f1f;border-radius:16px;padding:40px;width:100%;max-width:380px}
+    .auth-box h2{font-size:20px;font-weight:700;margin-bottom:4px}
+    .auth-box p{font-size:13px;color:#6b7280;margin-bottom:24px}
+    .auth-field{display:flex;flex-direction:column;gap:4px;margin-bottom:14px}
+    .auth-field label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280}
+    .auth-input{padding:9px 12px;border-radius:8px;border:1px solid #1f1f1f;background:#111;color:#e5e7eb;font-size:14px}
+    .auth-input:focus{border-color:#4f46e5;outline:none}
+    .auth-btns{display:flex;gap:10px;margin-top:6px}
+    .btn-login{flex:1;padding:9px;border-radius:8px;background:#4f46e5;color:#fff;font-weight:600;font-size:14px}
+    .btn-login:hover{background:#4338ca}
+    .btn-register{flex:1;padding:9px;border-radius:8px;border:1px solid #1f1f1f;color:#9ca3af;font-size:14px}
+    .btn-register:hover{background:#111}
+    .auth-error{color:#f87171;font-size:12px;margin-top:8px;min-height:18px}
+
+    /* APP SCREEN */
+    #app-screen{display:none;min-height:100vh;width:100%}
+    .app-shell{display:flex;min-height:100vh;width:100%}
+
+    .sidebar{width:220px;flex-shrink:0;background:#080808;border-right:1px solid #161616;display:flex;flex-direction:column;padding:24px 0}
+    @media(max-width:768px){.sidebar{width:100%;flex-direction:row;align-items:center;overflow-x:auto;border-right:none;border-bottom:1px solid #161616;padding:0}}
+    .sidebar-logo{padding:0 20px 20px;font-size:15px;font-weight:700}
+    @media(max-width:768px){.sidebar-logo{display:none}}
+    .sidebar-month{padding:8px 16px 16px}
+    .sidebar-month label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280;display:block;margin-bottom:4px}
+    .sidebar-month select{width:100%;background:#111;border-radius:6px;border:1px solid #262626;padding:6px 10px;color:#e5e7eb;font-size:13px}
+    @media(max-width:768px){.sidebar-month{display:none}}
+    .nav-section{padding:0 10px;margin-top:4px}
+    @media(max-width:768px){.nav-section{display:flex;padding:0;margin:0}}
+    .nav-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#4b5563;padding:0 10px 4px}
+    @media(max-width:768px){.nav-label{display:none}}
+    .nav-item{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:8px;font-size:13px;color:#9ca3af;margin-bottom:2px;width:100%;text-align:left;white-space:nowrap}
+    .nav-item:hover{background:#111;color:#e5e7eb}
+    .nav-item.active{background:#111827;color:#e5e7eb}
+    @media(max-width:768px){.nav-item{border-radius:0;padding:10px 12px;margin:0}}
+    .sidebar-bottom{margin-top:auto;padding:16px 10px 0;border-top:1px solid #161616}
+    @media(max-width:768px){.sidebar-bottom{display:none}}
+    .user-info{padding:6px 10px;font-size:11px;color:#6b7280;word-break:break-all}
+
+    .main-column{flex:1;display:flex;flex-direction:column;min-width:0;min-height:100vh}
+    .topbar{height:52px;background:#080808;border-bottom:1px solid #161616;padding:0 24px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:10}
+    .topbar-title{font-size:14px;font-weight:600}
+    .main-content{flex:1;padding:24px;overflow-y:auto}
+    @media(max-width:768px){.main-content{padding:16px}}
+
+    .page{display:none}
+    .page.active{display:block}
+    .page-header{margin-bottom:24px}
+    .page-header h1{font-size:20px;font-weight:700;margin-bottom:4px}
+    .page-header p{font-size:13px;color:#6b7280}
+
+    .card{background:#080808;border-radius:14px;border:1px solid #171717;padding:18px}
+    .card-title{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#6b7280;margin-bottom:6px}
+    .card-value{font-family:'JetBrains Mono',monospace;font-size:22px}
+    .card-value.positive{color:#22c55e}
+    .card-value.negative{color:#f97373}
+    .card-sub{font-size:11px;color:#6b7280;margin-top:4px}
+
+    .kpi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px;margin-bottom:24px}
+    .two-col{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px}
+    @media(max-width:900px){.two-col{grid-template-columns:1fr}}
+    .form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px}
+    .form-group{display:flex;flex-direction:column;gap:4px}
+    .form-group label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280}
+    .form-input{padding:7px 10px;border-radius:8px;border:1px solid #1f1f1f;background:#020617;color:#e5e7eb;font-size:13px}
+    .form-input:focus{border-color:#4f46e5;outline:none}
+    .btn-add{display:inline-flex;align-items:center;gap:8px;border-radius:8px;font-size:13px;padding:7px 14px;background:#16a34a;color:#fff;margin-top:16px;border:none}
+    .btn-add:hover{background:#15803d}
+    .btn-logout{padding:6px 12px;border-radius:8px;border:1px solid #1f1f1f;color:#9ca3af;font-size:12px}
+    .btn-logout:hover{background:#111}
+
+    .data-table{width:100%;font-size:13px}
+    .data-table th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280;padding:6px 10px;border-bottom:1px solid #171717}
+    .data-table td{padding:6px 10px;border-bottom:1px solid #111;color:#e5e7eb}
+    .data-table tr:last-child td{border-bottom:none}
+    .table-wrap{overflow-x:auto}
+    .mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
+    .amount-pos{color:#22c55e;font-weight:600}
+    .amount-neg{color:#f97373;font-weight:600}
+    .empty-state{padding:32px;text-align:center;color:#4b5563;font-size:13px}
+    .chart-wrap{position:relative;height:260px}
+    ::-webkit-scrollbar{width:5px;height:5px}
+    ::-webkit-scrollbar-track{background:transparent}
+    ::-webkit-scrollbar-thumb{background:#27272a;border-radius:999px}
+  </style>
+</head>
+<body>
+
+<!-- AUTH SCREEN -->
+<div id="auth-screen">
+  <div class="auth-box">
+    <h2>💰 Budget Planner</h2>
+    <p>Sign in to access your budget</p>
+    <div class="auth-field">
+      <label>Email</label>
+      <input id="auth-email" type="email" class="auth-input" placeholder="you@email.com" />
+    </div>
+    <div class="auth-field">
+      <label>Password</label>
+      <input id="auth-pass" type="password" class="auth-input" placeholder="••••••••"
+        onkeydown="if(event.key==='Enter') doLogin()" />
+    </div>
+    <div class="auth-btns">
+      <button class="btn-login" onclick="doLogin()">Sign In</button>
+      <button class="btn-register" onclick="doRegister()">Register</button>
+    </div>
+    <div class="auth-error" id="auth-error"></div>
+  </div>
+</div>
+
+<!-- APP SCREEN -->
+<div id="app-screen">
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="sidebar-logo">💰 Budget Planner</div>
+    <div class="sidebar-month">
+      <label>Month</label>
+      <select id="month-select" onchange="changeMonth(this.value)">
+        <option value="May 2026" selected>May 2026</option>
+        <option value="Jun 2026">Jun 2026</option>
+        <option value="Jul 2026">Jul 2026</option>
+        <option value="Aug 2026">Aug 2026</option>
+        <option value="Sep 2026">Sep 2026</option>
+        <option value="Oct 2026">Oct 2026</option>
+        <option value="Nov 2026">Nov 2026</option>
+        <option value="Dec 2026">Dec 2026</option>
+        <option value="Jan 2027">Jan 2027</option>
+        <option value="Feb 2027">Feb 2027</option>
+        <option value="Mar 2027">Mar 2027</option>
+        <option value="Apr 2027">Apr 2027</option>
+        <option value="May 2027">May 2027</option>
+        <option value="Jun 2027">Jun 2027</option>
+        <option value="Jul 2027">Jul 2027</option>
+        <option value="Aug 2027">Aug 2027</option>
+        <option value="Sep 2027">Sep 2027</option>
+        <option value="Oct 2027">Oct 2027</option>
+        <option value="Nov 2027">Nov 2027</option>
+        <option value="Dec 2027">Dec 2027</option>
+      </select>
+    </div>
+    <nav class="nav-section">
+      <div class="nav-label">Overview</div>
+      <button class="nav-item active" onclick="navigate('overview')">📊 Overview</button>
+    </nav>
+    <nav class="nav-section">
+      <div class="nav-label">Money</div>
+      <button class="nav-item" onclick="navigate('income')">💵 Income</button>
+    </nav>
+    <nav class="nav-section">
+      <div class="nav-label">Expenses</div>
+      <button class="nav-item" onclick="navigate('fixed')">📌 Fixed Expenses</button>
+      <button class="nav-item" onclick="navigate('daily')">🛒 Daily Expenses</button>
+    </nav>
+    <nav class="nav-section">
+      <div class="nav-label">Analysis</div>
+      <button class="nav-item" onclick="navigate('analytics');renderAnalytics()">📈 Analytics</button>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="user-info" id="user-email"></div>
+      <button class="nav-item btn-logout" onclick="doLogout()" style="margin-top:8px">🚪 Sign Out</button>
+    </div>
+  </aside>
+
+  <div class="main-column">
+    <header class="topbar">
+      <div class="topbar-title" id="page-title">Overview</div>
+    </header>
+    <main class="main-content">
+
+      <!-- OVERVIEW -->
+      <div class="page active" id="page-overview">
+        <div class="page-header">
+          <h1 id="overview-heading">May 2026 — Budget Overview</h1>
+          <p>Your financial snapshot for the selected month.</p>
+        </div>
+        <div class="kpi-grid">
+          <div class="card"><div class="card-title">Total Income</div><div class="card-value positive" id="kpi-income">€0.00</div><div class="card-sub">Salary + extras</div></div>
+          <div class="card"><div class="card-title">Fixed Expenses</div><div class="card-value" id="kpi-fixed">€0.00</div><div class="card-sub">Rent, insurance…</div></div>
+          <div class="card"><div class="card-title">Daily Expenses</div><div class="card-value" id="kpi-daily">€0.00</div><div class="card-sub">Groceries, food…</div></div>
+          <div class="card"><div class="card-title">Balance</div><div class="card-value" id="kpi-balance">€0.00</div><div class="card-sub">Income − Expenses</div></div>
+          <div class="card" style="grid-column:span 2"><div class="card-title">Spending by Bank Account</div><div id="bank-breakdown"></div></div>
+        </div>
+      </div>
+
+      <!-- INCOME -->
+      <div class="page" id="page-income">
+        <div class="page-header"><h1>💵 Income</h1><p>Add salary, part-time work, and other income.</p></div>
+        <div class="card" style="margin-bottom:20px">
+          <div class="card-title">Add Income</div>
+          <div class="form-grid">
+            <div class="form-group"><label>Date</label><input id="income-date" type="date" class="form-input"/></div>
+            <div class="form-group"><label>Type</label>
+              <select id="income-type" class="form-input">
+                <option>Salary</option><option>Part-time Work</option><option>Freelance</option><option>Scholarship</option><option>Other</option>
+              </select>
+            </div>
+            <div class="form-group"><label>Description</label><input id="income-desc" type="text" class="form-input" placeholder="e.g. McDonald's wages"/></div>
+            <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00"/></div>
+          </div>
+          <button class="btn-add" onclick="addIncome()">+ Add Income</button>
+        </div>
+        <div class="card"><div class="card-title">Income Entries</div>
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Date</th><th>Description</th><th>Type</th><th style="text-align:right">Amount</th><th></th></tr></thead>
+            <tbody id="income-table"></tbody>
+          </table></div>
+          <div id="income-empty" class="empty-state">No income recorded yet.</div>
+        </div>
+      </div>
+
+      <!-- FIXED EXPENSES -->
+      <div class="page" id="page-fixed">
+        <div class="page-header"><h1>📌 Fixed Expenses</h1><p>Monthly recurring costs.</p></div>
+        <div class="card" style="margin-bottom:20px">
+          <div class="card-title">Add Fixed Expense</div>
+          <div class="form-grid">
+            <div class="form-group"><label>Date</label><input id="fixed-date" type="date" class="form-input"/></div>
+            <div class="form-group"><label>Category</label>
+              <select id="fixed-category" class="form-input">
+                <option>Rent</option><option>Health Insurance</option><option>Phone Recharge</option><option>Streaming</option><option>Gym</option><option>Other Fixed</option>
+              </select>
+            </div>
+            <div class="form-group"><label>Description</label><input id="fixed-desc" type="text" class="form-input" placeholder="e.g. Zimmer rent"/></div>
+            <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00"/></div>
+          </div>
+          <button class="btn-add" onclick="addFixed()">+ Add Fixed Expense</button>
+        </div>
+        <div class="card"><div class="card-title">Fixed Expense Entries</div>
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Date</th><th>Description</th><th>Category</th><th style="text-align:right">Amount</th><th></th></tr></thead>
+            <tbody id="fixed-table"></tbody>
+          </table></div>
+          <div id="fixed-empty" class="empty-state">No fixed expenses yet.</div>
+        </div>
+      </div>
+
+      <!-- DAILY EXPENSES -->
+      <div class="page" id="page-daily">
+        <div class="page-header"><h1>🛒 Daily Expenses</h1><p>Groceries, food, transport, personal expenses.</p></div>
+        <div class="card" style="margin-bottom:20px">
+          <div class="card-title">Add Daily Expense</div>
+          <div class="form-grid">
+            <div class="form-group"><label>Date</label><input id="daily-date" type="date" class="form-input"/></div>
+            <div class="form-group"><label>Category</label>
+              <select id="daily-category" class="form-input">
+                <option value="Groceries">🛒 Groceries (Rewe/Lidl/Kaufland)</option>
+                <option value="Food & Dining">🍽️ Food & Dining (Restaurant/Delivery)</option>
+                <option value="Transport">🚌 Transport (Bus/Train extra)</option>
+                <option value="Personal Care">🧴 Personal Care (Toiletries/Hygiene)</option>
+                <option value="Clothing">👕 Clothing</option>
+                <option value="Medical">💊 Medical / Pharmacy</option>
+                <option value="Entertainment">🎬 Entertainment (Cinema/Events)</option>
+                <option value="Study">📚 Study (Books/Stationery)</option>
+                <option value="Electronics">💻 Electronics / Tech</option>
+                <option value="Household">🏠 Household Items</option>
+                <option value="Coffee & Snacks">☕ Coffee / Snacks</option>
+                <option value="Other Daily">📦 Other Daily</option>
+              </select>
+            </div>
+            <div class="form-group"><label>Bank Account</label>
+              <select id="daily-bank" class="form-input">
+                <option value="Deutsche Bank">🏦 Deutsche Bank</option>
+                <option value="Expatrio">💳 Expatrio</option>
+                <option value="Cash">💵 Cash</option>
+              </select>
+            </div>
+            <div class="form-group"><label>Description</label><input id="daily-desc" type="text" class="form-input" placeholder="e.g. Rewe groceries"/></div>
+            <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00"/></div>
+          </div>
+          <button class="btn-add" onclick="addDaily()">+ Add Daily Expense</button>
+        </div>
+        <div class="card"><div class="card-title">Daily Expense Entries</div>
+          <div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Bank</th><th style="text-align:right">Amount</th><th></th></tr></thead>
+            <tbody id="daily-table"></tbody>
+          </table></div>
+          <div id="daily-empty" class="empty-state">No daily expenses yet.</div>
+        </div>
+      </div>
+
+      <!-- ANALYTICS -->
+      <div class="page" id="page-analytics">
+        <div class="page-header"><h1>📈 Analytics</h1><p>Spending breakdown for the selected month.</p></div>
+        <div class="two-col">
+          <div class="card"><div class="card-title">Spending by Category</div><div class="chart-wrap"><canvas id="doughnut-chart"></canvas></div></div>
+          <div class="card"><div class="card-title">Spending by Bank Account</div><div class="chart-wrap"><canvas id="bank-chart"></canvas></div></div>
+        </div>
+        <div class="card"><div class="card-title">Monthly Summary</div><div id="analytics-summary"></div></div>
+      </div>
+
+    </main>
+  </div>
+</div>
+</div>
+
+</body>
+</html>
