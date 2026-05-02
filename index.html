@@ -361,7 +361,7 @@
 
       /* Mobile month selector in topbar */
       .topbar-month{display:flex;align-items:center;gap:8px}
-      .topbar-month select{background:#111;border:1px solid #262626;border-radius:6px;padding:4px 8px;color:#e5e7eb;font-size:12px}
+      .topbar-month select{background:#111;border:1px solid #262626;border-radius:8px;padding:6px 8px;color:#e5e7eb;font-size:12px;max-width:46vw}
     }
     @media(min-width:769px){
       .topbar-month{display:none}
@@ -391,14 +391,16 @@
     .neg{color:#f97373}
 
     /* ── FORM ── */
-    .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-    @media(min-width:600px){.form-grid{grid-template-columns:repeat(3,1fr)}}
-    @media(min-width:900px){.form-grid{grid-template-columns:repeat(5,1fr)}}
-    .form-group{display:flex;flex-direction:column;gap:5px}
-    .form-group.full{grid-column:span 2}
+    .form-grid{display:grid;grid-template-columns:1fr;gap:12px;align-items:start}
+    @media(min-width:680px){.form-grid{grid-template-columns:repeat(2,1fr)}}
+    @media(min-width:980px){.form-grid{grid-template-columns:repeat(4,1fr)}}
+    .form-group{display:flex;flex-direction:column;gap:5px;min-width:0}
+    .form-group.full{grid-column:span 1}
+    @media(min-width:680px){.form-group.full{grid-column:span 2}}
     .form-group label{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280}
-    .form-input{padding:10px 12px;border-radius:10px;border:1px solid #1f1f1f;background:#020617;color:#e5e7eb;font-size:14px;width:100%}
+    .form-input{padding:11px 12px;border-radius:10px;border:1px solid #1f1f1f;background:#020617;color:#e5e7eb;font-size:14px;width:100%;min-width:0;max-width:100%}
     .form-input:focus{border-color:#4f46e5;outline:none}
+    input[type='date'].form-input, select.form-input{-webkit-appearance:none;appearance:none}
     .btn-add{width:100%;padding:12px;border-radius:10px;background:#16a34a;color:#fff;font-weight:600;font-size:15px;margin-top:14px;border:none;display:flex;align-items:center;justify-content:center;gap:8px}
     .btn-add:active{background:#15803d}
 
