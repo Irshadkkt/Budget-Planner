@@ -10,7 +10,7 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
     import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-    import { getFirestore, doc, setDoc, getDoc, onSnapshot }
+    import { getFirestore, doc, setDoc, getDoc }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -31,15 +31,15 @@
     let data = {};
     let currentMonth = 'May 2026';
 
-    // ─── AUTH STATE ───────────────────────────────────────────────
     onAuthStateChanged(auth, async (user) => {
       if (user) {
         currentUser = user;
         document.getElementById('auth-screen').style.display = 'none';
-        document.getElementById('app-screen').style.display = 'flex';
+        document.getElementById('app-screen').style.display = 'block';
         document.getElementById('user-email').textContent = user.email;
         await loadFromFirestore();
         renderOverview();
+        setTodayDates();
       } else {
         currentUser = null;
         document.getElementById('auth-screen').style.display = 'flex';
@@ -47,7 +47,6 @@
       }
     });
 
-    // ─── FIRESTORE SAVE/LOAD ──────────────────────────────────────
     async function saveToFirestore() {
       if (!currentUser) return;
       await setDoc(doc(db, 'users', currentUser.uid), { data, lastUpdated: new Date().toISOString() });
@@ -56,25 +55,18 @@
     async function loadFromFirestore() {
       if (!currentUser) return;
       const snap = await getDoc(doc(db, 'users', currentUser.uid));
-      if (snap.exists()) {
-        const saved = snap.data();
-        if (saved.data) {
-          Object.keys(saved.data).forEach(m => { data[m] = saved.data[m]; });
-        }
+      if (snap.exists() && snap.data().data) {
+        Object.keys(snap.data().data).forEach(m => { data[m] = snap.data().data[m]; });
       }
     }
 
-    // ─── AUTH FUNCTIONS ────────────────────────────────────────────
     window.doLogin = async () => {
       const email = document.getElementById('auth-email').value.trim();
       const pass = document.getElementById('auth-pass').value;
       const err = document.getElementById('auth-error');
       err.textContent = '';
-      try {
-        await signInWithEmailAndPassword(auth, email, pass);
-      } catch(e) {
-        err.textContent = e.message.replace('Firebase: ','');
-      }
+      try { await signInWithEmailAndPassword(auth, email, pass); }
+      catch(e) { err.textContent = e.message.replace('Firebase: ',''); }
     };
 
     window.doRegister = async () => {
@@ -83,18 +75,12 @@
       const err = document.getElementById('auth-error');
       err.textContent = '';
       if (pass.length < 6) { err.textContent = 'Password must be at least 6 characters.'; return; }
-      try {
-        await createUserWithEmailAndPassword(auth, email, pass);
-      } catch(e) {
-        err.textContent = e.message.replace('Firebase: ','');
-      }
+      try { await createUserWithEmailAndPassword(auth, email, pass); }
+      catch(e) { err.textContent = e.message.replace('Firebase: ',''); }
     };
 
-    window.doLogout = async () => {
-      await signOut(auth);
-    };
+    window.doLogout = async () => { await signOut(auth); };
 
-    // ─── DATA HELPERS ─────────────────────────────────────────────
     function getMonthData(m) {
       if (!data[m]) data[m] = { income: [], fixed: [], daily: [] };
       return data[m];
@@ -102,6 +88,13 @@
 
     function fmt(n) { return '€' + (n||0).toFixed(2); }
     function todayStr() { return new Date().toISOString().split('T')[0]; }
+
+    function setTodayDates() {
+      const today = todayStr();
+      ['income-date','fixed-date','daily-date'].forEach(id => {
+        const el = document.getElementById(id); if (el) el.value = today;
+      });
+    }
 
     function totals(m) {
       const d = getMonthData(m);
@@ -111,19 +104,18 @@
       return { income, fixed, daily, totalExpense: fixed+daily, balance: income-fixed-daily };
     }
 
-    // ─── NAVIGATION ────────────────────────────────────────────────
     window.navigate = (page) => {
       document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
       document.getElementById('page-'+page).classList.add('active');
-      document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.nav-item').forEach(b => {
-        if (b.getAttribute('onclick') && b.getAttribute('onclick').includes("'"+page+"'")) b.classList.add('active');
+      document.querySelectorAll('.nav-item, .bottom-nav-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.nav-item, .bottom-nav-btn').forEach(b => {
+        if (b.dataset.page === page) b.classList.add('active');
       });
-      document.getElementById('page-title').textContent = page[0].toUpperCase()+page.slice(1).replace('-',' ');
-      const today = todayStr();
-      ['income-date','fixed-date','daily-date'].forEach(id => {
-        const el = document.getElementById(id); if (el && !el.value) el.value = today;
-      });
+      document.getElementById('page-title').textContent = {
+        overview:'Overview', income:'Income', fixed:'Fixed Expenses',
+        daily:'Daily Expenses', analytics:'Analytics'
+      }[page] || page;
+      setTodayDates();
       if (page==='overview') renderOverview();
       if (page==='income') renderTable('income');
       if (page==='fixed') renderTable('fixed');
@@ -137,7 +129,6 @@
       renderOverview();
     };
 
-    // ─── RENDER OVERVIEW ───────────────────────────────────────────
     function renderOverview() {
       const t = totals(currentMonth);
       document.getElementById('kpi-income').textContent = fmt(t.income);
@@ -152,29 +143,40 @@
       const cash = d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
       const bankEl = document.getElementById('bank-breakdown');
       if (bankEl) bankEl.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px">
-          <div style="display:flex;justify-content:space-between"><span>🏦 Deutsche Bank</span><span class="mono" style="color:#f97373">-${fmt(db)}</span></div>
-          <div style="display:flex;justify-content:space-between"><span>💳 Expatrio</span><span class="mono" style="color:#f97373">-${fmt(exp)}</span></div>
-          <div style="display:flex;justify-content:space-between"><span>💵 Cash</span><span class="mono" style="color:#f97373">-${fmt(cash)}</span></div>
-        </div>`;
+        <div class="bank-row"><span>🏦 Deutsche Bank</span><span class="mono neg">-${fmt(db)}</span></div>
+        <div class="bank-row"><span>💳 Expatrio</span><span class="mono neg">-${fmt(exp)}</span></div>
+        <div class="bank-row"><span>💵 Cash</span><span class="mono neg">-${fmt(cash)}</span></div>`;
     }
 
-    // ─── RENDER TABLE ─────────────────────────────────────────────
     function renderTable(section) {
       const d = getMonthData(currentMonth)[section];
       const tbody = document.getElementById(section+'-table');
       const empty = document.getElementById(section+'-empty');
-      if (!d.length) { tbody.innerHTML=''; if(empty) empty.style.display='block'; return; }
-      if (empty) empty.style.display='none';
+      const wrap = document.getElementById(section+'-table-wrap');
+      if (!d.length) {
+        if(wrap) wrap.style.display='none';
+        if(empty) empty.style.display='block';
+        return;
+      }
+      if(wrap) wrap.style.display='block';
+      if(empty) empty.style.display='none';
       tbody.innerHTML = d.map((e,i) => {
-        const bankCell = section==='daily' ? `<td><span style="font-size:11px;padding:2px 7px;border-radius:999px;background:${e.bank==='Deutsche Bank'?'#0f172a':e.bank==='Expatrio'?'#1a1a2e':'#1f2937'};color:${e.bank==='Deutsche Bank'?'#60a5fa':e.bank==='Expatrio'?'#a78bfa':'#9ca3af'}">${e.bank||''}</span></td>` : '';
-        const amtClass = section==='income'?'amount-pos':'amount-neg';
-        const prefix = section==='income'?'+':'-';
-        return `<tr>
-          <td>${e.date}</td><td>${e.desc}</td><td>${e.category}</td>${bankCell}
-          <td style="text-align:right" class="mono ${amtClass}">${prefix}${fmt(e.amount)}</td>
-          <td><button onclick="deleteEntry('${section}',${i})" style="background:#3f0f1f;color:#fca5a5;border:none;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:11px">✕</button></td>
-        </tr>`;
+        const bankBadge = section==='daily' ? `<div class="entry-bank" style="background:${e.bank==='Deutsche Bank'?'#0f172a':e.bank==='Expatrio'?'#1a1a2e':'#1f2937'};color:${e.bank==='Deutsche Bank'?'#60a5fa':e.bank==='Expatrio'?'#a78bfa':'#9ca3af'}">${e.bank||''}</div>` : '';
+        const amtColor = section==='income' ? '#22c55e' : '#f97373';
+        const prefix = section==='income' ? '+' : '-';
+        return `<div class="entry-card">
+          <div class="entry-top">
+            <div class="entry-left">
+              <div class="entry-desc">${e.desc}</div>
+              <div class="entry-meta">${e.category} · ${e.date}</div>
+              ${bankBadge}
+            </div>
+            <div class="entry-right">
+              <div class="entry-amount" style="color:${amtColor}">${prefix}${fmt(e.amount)}</div>
+              <button class="entry-delete" onclick="deleteEntry('${section}',${i})">✕</button>
+            </div>
+          </div>
+        </div>`;
       }).join('');
     }
 
@@ -185,7 +187,6 @@
       await saveToFirestore();
     };
 
-    // ─── ADD FUNCTIONS ────────────────────────────────────────────
     window.addIncome = async () => {
       const date = document.getElementById('income-date').value || todayStr();
       const type = document.getElementById('income-type').value;
@@ -197,6 +198,7 @@
       document.getElementById('income-desc').value='';
       renderTable('income'); renderOverview();
       await saveToFirestore();
+      showToast('Income added!');
     };
 
     window.addFixed = async () => {
@@ -210,6 +212,7 @@
       document.getElementById('fixed-desc').value='';
       renderTable('fixed'); renderOverview();
       await saveToFirestore();
+      showToast('Fixed expense added!');
     };
 
     window.addDaily = async () => {
@@ -224,26 +227,36 @@
       document.getElementById('daily-desc').value='';
       renderTable('daily'); renderOverview();
       await saveToFirestore();
+      showToast('Expense added!');
     };
 
-    // ─── ANALYTICS ───────────────────────────────────────────────
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2000);
+    }
+
     let doughnut, bankChart;
     window.renderAnalytics = function() {
       const t = totals(currentMonth);
       const d = getMonthData(currentMonth);
+      const palette=['#4f46e5','#ea580c','#22c55e','#eab308','#3b82f6','#ec4899','#14b8a6','#f97316','#8b5cf6','#06b6d4','#84cc16','#f43f5e'];
+
       const ctx = document.getElementById('doughnut-chart');
       if (ctx) {
         const catTotals = {};
         d.daily.forEach(e=>{ catTotals[e.category]=(catTotals[e.category]||0)+e.amount; });
         d.fixed.forEach(e=>{ catTotals[e.category]=(catTotals[e.category]||0)+e.amount; });
-        const palette=['#4f46e5','#ea580c','#22c55e','#eab308','#3b82f6','#ec4899','#14b8a6','#f97316','#8b5cf6','#06b6d4','#84cc16','#f43f5e'];
         if(doughnut) doughnut.destroy();
         doughnut = new Chart(ctx,{
           type:'doughnut',
-          data:{labels:Object.keys(catTotals).length?Object.keys(catTotals):['No data'],datasets:[{data:Object.values(catTotals).length?Object.values(catTotals):[1],backgroundColor:palette,borderWidth:0}]},
+          data:{labels:Object.keys(catTotals).length?Object.keys(catTotals):['No data'],
+                datasets:[{data:Object.values(catTotals).length?Object.values(catTotals):[1],backgroundColor:palette,borderWidth:0}]},
           options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#9ca3af',font:{size:11},boxWidth:12}}}}
         });
       }
+
       const bctx = document.getElementById('bank-chart');
       if(bctx){
         const db=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
@@ -252,119 +265,169 @@
         if(bankChart) bankChart.destroy();
         bankChart=new Chart(bctx,{
           type:'doughnut',
-          data:{labels:['Deutsche Bank','Expatrio','Cash'],datasets:[{data:[db||0,exp||0,cash||0],backgroundColor:['#3b82f6','#8b5cf6','#6b7280'],borderWidth:0}]},
+          data:{labels:['Deutsche Bank','Expatrio','Cash'],
+                datasets:[{data:[db||0,exp||0,cash||0],backgroundColor:['#3b82f6','#8b5cf6','#6b7280'],borderWidth:0}]},
           options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:'#9ca3af',font:{size:11},boxWidth:12}}}}
         });
       }
-      const summary=document.getElementById('analytics-summary');
-      if(summary){
-        const db2=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-        const exp2=d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-        const cash2=d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
-        summary.innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px;margin-top:8px">
-          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Income</div><div class="mono" style="font-size:18px;color:#22c55e">${fmt(t.income)}</div></div>
-          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Expenses</div><div class="mono" style="font-size:18px;color:#f97373">${fmt(t.totalExpense)}</div></div>
-          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Balance</div><div class="mono" style="font-size:18px;color:${t.balance>=0?'#22c55e':'#f97373'}">${fmt(t.balance)}</div></div>
-          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Deutsche Bank</div><div class="mono" style="font-size:18px;color:#60a5fa">${fmt(db2)}</div></div>
-          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Expatrio</div><div class="mono" style="font-size:18px;color:#a78bfa">${fmt(exp2)}</div></div>
-          <div><div style="font-size:11px;color:#6b7280;text-transform:uppercase">Cash</div><div class="mono" style="font-size:18px;color:#9ca3af">${fmt(cash2)}</div></div>
-        </div>`;
-      }
-    };
 
-    window.addEventListener('DOMContentLoaded', () => {
-      const today = todayStr();
-      ['income-date','fixed-date','daily-date'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=today; });
-    });
+      const db2=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+      const exp2=d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+      const cash2=d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+      const summary=document.getElementById('analytics-summary');
+      if(summary) summary.innerHTML=`
+        <div class="summary-grid">
+          <div class="summary-item"><div class="summary-label">Income</div><div class="mono" style="color:#22c55e;font-size:18px">${fmt(t.income)}</div></div>
+          <div class="summary-item"><div class="summary-label">Expenses</div><div class="mono" style="color:#f97373;font-size:18px">${fmt(t.totalExpense)}</div></div>
+          <div class="summary-item"><div class="summary-label">Balance</div><div class="mono" style="color:${t.balance>=0?'#22c55e':'#f97373'};font-size:18px">${fmt(t.balance)}</div></div>
+          <div class="summary-item"><div class="summary-label">Deutsche Bank</div><div class="mono" style="color:#60a5fa;font-size:18px">${fmt(db2)}</div></div>
+          <div class="summary-item"><div class="summary-label">Expatrio</div><div class="mono" style="color:#a78bfa;font-size:18px">${fmt(exp2)}</div></div>
+          <div class="summary-item"><div class="summary-label">Cash</div><div class="mono" style="color:#9ca3af;font-size:18px">${fmt(cash2)}</div></div>
+        </div>`;
+    };
   </script>
+
   <style>
     *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-    body{min-height:100vh;font-family:'Inter',sans-serif;font-size:14px;color:#e5e7eb;background:#050505;line-height:1.6}
+    body{font-family:'Inter',sans-serif;font-size:14px;color:#e5e7eb;background:#050505;line-height:1.6;min-height:100vh}
     button{cursor:pointer;border:none;background:none;font:inherit;color:inherit}
     input,select{font:inherit;color:inherit}
+    .mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
 
-    /* AUTH SCREEN */
-    #auth-screen{display:flex;align-items:center;justify-content:center;min-height:100vh;background:#050505}
-    .auth-box{background:#0a0a0a;border:1px solid #1f1f1f;border-radius:16px;padding:40px;width:100%;max-width:380px}
-    .auth-box h2{font-size:20px;font-weight:700;margin-bottom:4px}
+    /* ── AUTH ── */
+    #auth-screen{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px;background:#050505}
+    .auth-box{background:#0a0a0a;border:1px solid #1f1f1f;border-radius:20px;padding:32px 24px;width:100%;max-width:380px}
+    .auth-logo{font-size:32px;margin-bottom:8px}
+    .auth-box h2{font-size:22px;font-weight:700;margin-bottom:4px}
     .auth-box p{font-size:13px;color:#6b7280;margin-bottom:24px}
-    .auth-field{display:flex;flex-direction:column;gap:4px;margin-bottom:14px}
+    .auth-field{display:flex;flex-direction:column;gap:5px;margin-bottom:14px}
     .auth-field label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280}
-    .auth-input{padding:9px 12px;border-radius:8px;border:1px solid #1f1f1f;background:#111;color:#e5e7eb;font-size:14px}
+    .auth-input{padding:12px 14px;border-radius:10px;border:1px solid #1f1f1f;background:#111;color:#e5e7eb;font-size:15px;width:100%}
     .auth-input:focus{border-color:#4f46e5;outline:none}
-    .auth-btns{display:flex;gap:10px;margin-top:6px}
-    .btn-login{flex:1;padding:9px;border-radius:8px;background:#4f46e5;color:#fff;font-weight:600;font-size:14px}
-    .btn-login:hover{background:#4338ca}
-    .btn-register{flex:1;padding:9px;border-radius:8px;border:1px solid #1f1f1f;color:#9ca3af;font-size:14px}
-    .btn-register:hover{background:#111}
-    .auth-error{color:#f87171;font-size:12px;margin-top:8px;min-height:18px}
+    .auth-btns{display:flex;gap:10px;margin-top:8px}
+    .btn-login{flex:1;padding:12px;border-radius:10px;background:#4f46e5;color:#fff;font-weight:600;font-size:15px}
+    .btn-register{flex:1;padding:12px;border-radius:10px;border:1px solid #1f1f1f;color:#9ca3af;font-size:15px}
+    .auth-error{color:#f87171;font-size:12px;margin-top:10px;min-height:18px}
 
-    /* APP SCREEN */
-    #app-screen{display:none;min-height:100vh;width:100%}
-    .app-shell{display:flex;min-height:100vh;width:100%}
+    /* ── APP ── */
+    #app-screen{display:none}
 
-    .sidebar{width:220px;flex-shrink:0;background:#080808;border-right:1px solid #161616;display:flex;flex-direction:column;padding:24px 0}
-    @media(max-width:768px){.sidebar{width:100%;flex-direction:row;align-items:center;overflow-x:auto;border-right:none;border-bottom:1px solid #161616;padding:0}}
+    /* DESKTOP layout */
+    .app-shell{display:flex;min-height:100vh}
+
+    /* ── SIDEBAR (desktop only) ── */
+    .sidebar{width:220px;flex-shrink:0;background:#080808;border-right:1px solid #161616;display:flex;flex-direction:column;padding:24px 0;position:fixed;top:0;left:0;height:100vh;z-index:100}
     .sidebar-logo{padding:0 20px 20px;font-size:15px;font-weight:700}
-    @media(max-width:768px){.sidebar-logo{display:none}}
-    .sidebar-month{padding:8px 16px 16px}
+    .sidebar-month{padding:0 16px 16px}
     .sidebar-month label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280;display:block;margin-bottom:4px}
-    .sidebar-month select{width:100%;background:#111;border-radius:6px;border:1px solid #262626;padding:6px 10px;color:#e5e7eb;font-size:13px}
-    @media(max-width:768px){.sidebar-month{display:none}}
+    .sidebar-month select{width:100%;background:#111;border-radius:6px;border:1px solid #262626;padding:8px 10px;color:#e5e7eb;font-size:13px}
     .nav-section{padding:0 10px;margin-top:4px}
-    @media(max-width:768px){.nav-section{display:flex;padding:0;margin:0}}
     .nav-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#4b5563;padding:0 10px 4px}
-    @media(max-width:768px){.nav-label{display:none}}
-    .nav-item{display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:8px;font-size:13px;color:#9ca3af;margin-bottom:2px;width:100%;text-align:left;white-space:nowrap}
-    .nav-item:hover{background:#111;color:#e5e7eb}
-    .nav-item.active{background:#111827;color:#e5e7eb}
-    @media(max-width:768px){.nav-item{border-radius:0;padding:10px 12px;margin:0}}
+    .nav-item{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;font-size:13px;color:#9ca3af;margin-bottom:2px;width:100%;text-align:left}
+    .nav-item:hover,.nav-item.active{background:#111827;color:#e5e7eb}
     .sidebar-bottom{margin-top:auto;padding:16px 10px 0;border-top:1px solid #161616}
-    @media(max-width:768px){.sidebar-bottom{display:none}}
-    .user-info{padding:6px 10px;font-size:11px;color:#6b7280;word-break:break-all}
+    .user-info{padding:4px 10px 8px;font-size:11px;color:#4b5563;word-break:break-all}
 
-    .main-column{flex:1;display:flex;flex-direction:column;min-width:0;min-height:100vh}
-    .topbar{height:52px;background:#080808;border-bottom:1px solid #161616;padding:0 24px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:10}
+    /* ── MAIN ── */
+    .main-column{flex:1;margin-left:220px;display:flex;flex-direction:column;min-height:100vh}
+    .topbar{height:52px;background:#080808;border-bottom:1px solid #161616;padding:0 24px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50}
     .topbar-title{font-size:14px;font-weight:600}
     .main-content{flex:1;padding:24px;overflow-y:auto}
-    @media(max-width:768px){.main-content{padding:16px}}
 
+    /* ── BOTTOM NAV (mobile only) ── */
+    .bottom-nav{display:none}
+
+    /* ── MOBILE ── */
+    @media(max-width:768px){
+      .sidebar{display:none}
+      .main-column{margin-left:0}
+      .main-content{padding:16px;padding-bottom:80px}
+      .topbar{padding:0 16px}
+      .bottom-nav{
+        display:flex;position:fixed;bottom:0;left:0;right:0;height:60px;
+        background:#080808;border-top:1px solid #161616;z-index:100;
+      }
+      .bottom-nav-btn{
+        flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+        gap:3px;font-size:10px;color:#6b7280;padding:6px 0;
+      }
+      .bottom-nav-btn .bn-icon{font-size:20px;line-height:1}
+      .bottom-nav-btn.active{color:#e5e7eb}
+      .bottom-nav-btn.active .bn-icon{filter:drop-shadow(0 0 4px #4f46e5)}
+
+      /* Mobile month selector in topbar */
+      .topbar-month{display:flex;align-items:center;gap:8px}
+      .topbar-month select{background:#111;border:1px solid #262626;border-radius:6px;padding:4px 8px;color:#e5e7eb;font-size:12px}
+    }
+    @media(min-width:769px){
+      .topbar-month{display:none}
+    }
+
+    /* ── PAGES ── */
     .page{display:none}
     .page.active{display:block}
-    .page-header{margin-bottom:24px}
-    .page-header h1{font-size:20px;font-weight:700;margin-bottom:4px}
+    .page-header{margin-bottom:20px}
+    .page-header h1{font-size:20px;font-weight:700;margin-bottom:3px}
     .page-header p{font-size:13px;color:#6b7280}
 
-    .card{background:#080808;border-radius:14px;border:1px solid #171717;padding:18px}
+    /* ── CARDS ── */
+    .card{background:#080808;border-radius:14px;border:1px solid #171717;padding:16px;margin-bottom:16px}
     .card-title{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#6b7280;margin-bottom:6px}
-    .card-value{font-family:'JetBrains Mono',monospace;font-size:22px}
+    .card-value{font-family:'JetBrains Mono',monospace;font-size:24px}
     .card-value.positive{color:#22c55e}
     .card-value.negative{color:#f97373}
-    .card-sub{font-size:11px;color:#6b7280;margin-top:4px}
+    .card-sub{font-size:11px;color:#6b7280;margin-top:3px}
 
-    .kpi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:16px;margin-bottom:24px}
-    .two-col{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px}
-    @media(max-width:900px){.two-col{grid-template-columns:1fr}}
-    .form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px}
-    .form-group{display:flex;flex-direction:column;gap:4px}
-    .form-group label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280}
-    .form-input{padding:7px 10px;border-radius:8px;border:1px solid #1f1f1f;background:#020617;color:#e5e7eb;font-size:13px}
+    /* ── KPI GRID ── */
+    .kpi-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}
+    @media(min-width:900px){.kpi-grid{grid-template-columns:repeat(4,1fr)}}
+    .bank-card{grid-column:span 2}
+    .bank-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #111}
+    .bank-row:last-child{border-bottom:none}
+    .neg{color:#f97373}
+
+    /* ── FORM ── */
+    .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    @media(min-width:600px){.form-grid{grid-template-columns:repeat(3,1fr)}}
+    @media(min-width:900px){.form-grid{grid-template-columns:repeat(5,1fr)}}
+    .form-group{display:flex;flex-direction:column;gap:5px}
+    .form-group.full{grid-column:span 2}
+    .form-group label{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280}
+    .form-input{padding:10px 12px;border-radius:10px;border:1px solid #1f1f1f;background:#020617;color:#e5e7eb;font-size:14px;width:100%}
     .form-input:focus{border-color:#4f46e5;outline:none}
-    .btn-add{display:inline-flex;align-items:center;gap:8px;border-radius:8px;font-size:13px;padding:7px 14px;background:#16a34a;color:#fff;margin-top:16px;border:none}
-    .btn-add:hover{background:#15803d}
-    .btn-logout{padding:6px 12px;border-radius:8px;border:1px solid #1f1f1f;color:#9ca3af;font-size:12px}
-    .btn-logout:hover{background:#111}
+    .btn-add{width:100%;padding:12px;border-radius:10px;background:#16a34a;color:#fff;font-weight:600;font-size:15px;margin-top:14px;border:none;display:flex;align-items:center;justify-content:center;gap:8px}
+    .btn-add:active{background:#15803d}
 
-    .data-table{width:100%;font-size:13px}
-    .data-table th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280;padding:6px 10px;border-bottom:1px solid #171717}
-    .data-table td{padding:6px 10px;border-bottom:1px solid #111;color:#e5e7eb}
-    .data-table tr:last-child td{border-bottom:none}
-    .table-wrap{overflow-x:auto}
-    .mono{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums}
-    .amount-pos{color:#22c55e;font-weight:600}
-    .amount-neg{color:#f97373;font-weight:600}
+    /* ── ENTRY CARDS ── */
+    #income-table,#fixed-table,#daily-table{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+    .entry-card{background:#0d0d0d;border:1px solid #1a1a1a;border-radius:10px;padding:12px}
+    .entry-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+    .entry-left{flex:1;min-width:0}
+    .entry-desc{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .entry-meta{font-size:11px;color:#6b7280;margin-top:2px}
+    .entry-bank{display:inline-block;font-size:10px;padding:2px 8px;border-radius:999px;margin-top:4px}
+    .entry-right{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex-shrink:0}
+    .entry-amount{font-family:'JetBrains Mono',monospace;font-size:15px;font-weight:600}
+    .entry-delete{background:#3f0f1f;color:#fca5a5;border-radius:6px;padding:3px 8px;font-size:11px;border:none}
+
     .empty-state{padding:32px;text-align:center;color:#4b5563;font-size:13px}
-    .chart-wrap{position:relative;height:260px}
+
+    /* ── ANALYTICS ── */
+    .two-col{display:grid;grid-template-columns:1fr;gap:16px}
+    @media(min-width:768px){.two-col{grid-template-columns:1fr 1fr}}
+    .chart-wrap{position:relative;height:220px}
+    .summary-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px}
+    @media(min-width:600px){.summary-grid{grid-template-columns:repeat(3,1fr)}}
+    .summary-item .summary-label{font-size:10px;text-transform:uppercase;color:#6b7280;letter-spacing:.06em}
+
+    /* ── LOGOUT BTN ── */
+    .btn-logout{padding:8px 12px;border-radius:8px;border:1px solid #1f1f1f;color:#9ca3af;font-size:12px;width:100%;text-align:left}
+
+    /* ── TOAST ── */
+    #toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%) translateY(20px);background:#16a34a;color:#fff;padding:10px 20px;border-radius:999px;font-size:13px;font-weight:500;opacity:0;transition:all .3s;z-index:999;pointer-events:none;white-space:nowrap}
+    #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+    @media(min-width:769px){#toast{bottom:24px}}
+
     ::-webkit-scrollbar{width:5px;height:5px}
     ::-webkit-scrollbar-track{background:transparent}
     ::-webkit-scrollbar-thumb{background:#27272a;border-radius:999px}
@@ -372,10 +435,14 @@
 </head>
 <body>
 
-<!-- AUTH SCREEN -->
+<!-- TOAST -->
+<div id="toast"></div>
+
+<!-- AUTH -->
 <div id="auth-screen">
   <div class="auth-box">
-    <h2>💰 Budget Planner</h2>
+    <div class="auth-logo">💰</div>
+    <h2>Budget Planner</h2>
     <p>Sign in to access your budget</p>
     <div class="auth-field">
       <label>Email</label>
@@ -394,189 +461,204 @@
   </div>
 </div>
 
-<!-- APP SCREEN -->
+<!-- APP -->
 <div id="app-screen">
-<div class="app-shell">
-  <aside class="sidebar">
-    <div class="sidebar-logo">💰 Budget Planner</div>
-    <div class="sidebar-month">
-      <label>Month</label>
-      <select id="month-select" onchange="changeMonth(this.value)">
-        <option value="May 2026" selected>May 2026</option>
-        <option value="Jun 2026">Jun 2026</option>
-        <option value="Jul 2026">Jul 2026</option>
-        <option value="Aug 2026">Aug 2026</option>
-        <option value="Sep 2026">Sep 2026</option>
-        <option value="Oct 2026">Oct 2026</option>
-        <option value="Nov 2026">Nov 2026</option>
-        <option value="Dec 2026">Dec 2026</option>
-        <option value="Jan 2027">Jan 2027</option>
-        <option value="Feb 2027">Feb 2027</option>
-        <option value="Mar 2027">Mar 2027</option>
-        <option value="Apr 2027">Apr 2027</option>
-        <option value="May 2027">May 2027</option>
-        <option value="Jun 2027">Jun 2027</option>
-        <option value="Jul 2027">Jul 2027</option>
-        <option value="Aug 2027">Aug 2027</option>
-        <option value="Sep 2027">Sep 2027</option>
-        <option value="Oct 2027">Oct 2027</option>
-        <option value="Nov 2027">Nov 2027</option>
-        <option value="Dec 2027">Dec 2027</option>
-      </select>
+  <div class="app-shell">
+
+    <!-- SIDEBAR (desktop) -->
+    <aside class="sidebar">
+      <div class="sidebar-logo">💰 Budget Planner</div>
+      <div class="sidebar-month">
+        <label>Month</label>
+        <select id="month-select" onchange="changeMonth(this.value)">
+          <option value="May 2026" selected>May 2026</option>
+          <option value="Jun 2026">Jun 2026</option><option value="Jul 2026">Jul 2026</option>
+          <option value="Aug 2026">Aug 2026</option><option value="Sep 2026">Sep 2026</option>
+          <option value="Oct 2026">Oct 2026</option><option value="Nov 2026">Nov 2026</option>
+          <option value="Dec 2026">Dec 2026</option><option value="Jan 2027">Jan 2027</option>
+          <option value="Feb 2027">Feb 2027</option><option value="Mar 2027">Mar 2027</option>
+          <option value="Apr 2027">Apr 2027</option><option value="May 2027">May 2027</option>
+          <option value="Jun 2027">Jun 2027</option><option value="Jul 2027">Jul 2027</option>
+          <option value="Aug 2027">Aug 2027</option><option value="Sep 2027">Sep 2027</option>
+          <option value="Oct 2027">Oct 2027</option><option value="Nov 2027">Nov 2027</option>
+          <option value="Dec 2027">Dec 2027</option>
+        </select>
+      </div>
+      <nav class="nav-section">
+        <div class="nav-label">Menu</div>
+        <button class="nav-item active" data-page="overview" onclick="navigate('overview')">📊 Overview</button>
+        <button class="nav-item" data-page="income" onclick="navigate('income')">💵 Income</button>
+        <button class="nav-item" data-page="fixed" onclick="navigate('fixed')">📌 Fixed Expenses</button>
+        <button class="nav-item" data-page="daily" onclick="navigate('daily')">🛒 Daily Expenses</button>
+        <button class="nav-item" data-page="analytics" onclick="navigate('analytics');renderAnalytics()">📈 Analytics</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="user-info" id="user-email"></div>
+        <button class="btn-logout" onclick="doLogout()">🚪 Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- MAIN -->
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-title" id="page-title">Overview</div>
+        <!-- Month selector in topbar for mobile -->
+        <div class="topbar-month">
+          <select onchange="changeMonth(this.value)">
+            <option value="May 2026" selected>May 2026</option>
+            <option value="Jun 2026">Jun 2026</option><option value="Jul 2026">Jul 2026</option>
+            <option value="Aug 2026">Aug 2026</option><option value="Sep 2026">Sep 2026</option>
+            <option value="Oct 2026">Oct 2026</option><option value="Nov 2026">Nov 2026</option>
+            <option value="Dec 2026">Dec 2026</option><option value="Jan 2027">Jan 2027</option>
+            <option value="Feb 2027">Feb 2027</option><option value="Mar 2027">Mar 2027</option>
+            <option value="Apr 2027">Apr 2027</option><option value="May 2027">May 2027</option>
+            <option value="Jun 2027">Jun 2027</option><option value="Jul 2027">Jul 2027</option>
+            <option value="Aug 2027">Aug 2027</option><option value="Sep 2027">Sep 2027</option>
+            <option value="Oct 2027">Oct 2027</option><option value="Nov 2027">Nov 2027</option>
+            <option value="Dec 2027">Dec 2027</option>
+          </select>
+        </div>
+      </header>
+
+      <main class="main-content">
+
+        <!-- OVERVIEW -->
+        <div class="page active" id="page-overview">
+          <div class="page-header">
+            <h1 id="overview-heading">May 2026 — Overview</h1>
+            <p>Your financial snapshot</p>
+          </div>
+          <div class="kpi-grid">
+            <div class="card"><div class="card-title">Income</div><div class="card-value positive" id="kpi-income">€0.00</div><div class="card-sub">Salary + extras</div></div>
+            <div class="card"><div class="card-title">Fixed</div><div class="card-value" id="kpi-fixed">€0.00</div><div class="card-sub">Rent, insurance…</div></div>
+            <div class="card"><div class="card-title">Daily</div><div class="card-value" id="kpi-daily">€0.00</div><div class="card-sub">Groceries, food…</div></div>
+            <div class="card"><div class="card-title">Balance</div><div class="card-value" id="kpi-balance">€0.00</div><div class="card-sub">Income − Expenses</div></div>
+            <div class="card bank-card"><div class="card-title">By Bank Account</div><div id="bank-breakdown"></div></div>
+          </div>
+        </div>
+
+        <!-- INCOME -->
+        <div class="page" id="page-income">
+          <div class="page-header"><h1>💵 Income</h1><p>Add salary and other income</p></div>
+          <div class="card">
+            <div class="card-title">Add Income</div>
+            <div class="form-grid">
+              <div class="form-group"><label>Date</label><input id="income-date" type="date" class="form-input"/></div>
+              <div class="form-group"><label>Type</label>
+                <select id="income-type" class="form-input">
+                  <option>Salary</option><option>Part-time Work</option><option>Freelance</option><option>Scholarship</option><option>Other</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group full"><label>Description</label><input id="income-desc" type="text" class="form-input" placeholder="e.g. McDonald's wages"/></div>
+            </div>
+            <button class="btn-add" onclick="addIncome()">+ Add Income</button>
+          </div>
+          <div class="card">
+            <div class="card-title">Entries</div>
+            <div id="income-table-wrap"><div id="income-table"></div></div>
+            <div id="income-empty" class="empty-state">No income recorded yet.</div>
+          </div>
+        </div>
+
+        <!-- FIXED EXPENSES -->
+        <div class="page" id="page-fixed">
+          <div class="page-header"><h1>📌 Fixed Expenses</h1><p>Monthly recurring costs</p></div>
+          <div class="card">
+            <div class="card-title">Add Fixed Expense</div>
+            <div class="form-grid">
+              <div class="form-group"><label>Date</label><input id="fixed-date" type="date" class="form-input"/></div>
+              <div class="form-group"><label>Category</label>
+                <select id="fixed-category" class="form-input">
+                  <option>Rent</option><option>Health Insurance</option><option>Phone Recharge</option><option>Streaming</option><option>Gym</option><option>Other Fixed</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group full"><label>Description</label><input id="fixed-desc" type="text" class="form-input" placeholder="e.g. Zimmer rent"/></div>
+            </div>
+            <button class="btn-add" onclick="addFixed()">+ Add Fixed Expense</button>
+          </div>
+          <div class="card">
+            <div class="card-title">Entries</div>
+            <div id="fixed-table-wrap"><div id="fixed-table"></div></div>
+            <div id="fixed-empty" class="empty-state">No fixed expenses yet.</div>
+          </div>
+        </div>
+
+        <!-- DAILY EXPENSES -->
+        <div class="page" id="page-daily">
+          <div class="page-header"><h1>🛒 Daily Expenses</h1><p>Groceries, food, transport…</p></div>
+          <div class="card">
+            <div class="card-title">Add Daily Expense</div>
+            <div class="form-grid">
+              <div class="form-group"><label>Date</label><input id="daily-date" type="date" class="form-input"/></div>
+              <div class="form-group"><label>Category</label>
+                <select id="daily-category" class="form-input">
+                  <option value="Groceries">🛒 Groceries (Rewe/Lidl/Kaufland)</option>
+                  <option value="Food & Dining">🍽️ Food & Dining (Restaurant/Delivery)</option>
+                  <option value="Transport">🚌 Transport (Bus/Train extra)</option>
+                  <option value="Personal Care">🧴 Personal Care (Toiletries/Hygiene)</option>
+                  <option value="Clothing">👕 Clothing</option>
+                  <option value="Medical">💊 Medical / Pharmacy</option>
+                  <option value="Entertainment">🎬 Entertainment (Cinema/Events)</option>
+                  <option value="Study">📚 Study (Books/Stationery)</option>
+                  <option value="Electronics">💻 Electronics / Tech</option>
+                  <option value="Household">🏠 Household Items</option>
+                  <option value="Coffee & Snacks">☕ Coffee / Snacks</option>
+                  <option value="Other Daily">📦 Other Daily</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Bank Account</label>
+                <select id="daily-bank" class="form-input">
+                  <option value="Deutsche Bank">🏦 Deutsche Bank</option>
+                  <option value="Expatrio">💳 Expatrio</option>
+                  <option value="Cash">💵 Cash</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group full"><label>Description</label><input id="daily-desc" type="text" class="form-input" placeholder="e.g. Rewe groceries"/></div>
+            </div>
+            <button class="btn-add" onclick="addDaily()">+ Add Expense</button>
+          </div>
+          <div class="card">
+            <div class="card-title">Entries</div>
+            <div id="daily-table-wrap"><div id="daily-table"></div></div>
+            <div id="daily-empty" class="empty-state">No daily expenses yet.</div>
+          </div>
+        </div>
+
+        <!-- ANALYTICS -->
+        <div class="page" id="page-analytics">
+          <div class="page-header"><h1>📈 Analytics</h1><p>Spending breakdown</p></div>
+          <div class="two-col">
+            <div class="card"><div class="card-title">By Category</div><div class="chart-wrap"><canvas id="doughnut-chart"></canvas></div></div>
+            <div class="card"><div class="card-title">By Bank Account</div><div class="chart-wrap"><canvas id="bank-chart"></canvas></div></div>
+          </div>
+          <div class="card"><div class="card-title">Monthly Summary</div><div id="analytics-summary"></div></div>
+        </div>
+
+      </main>
     </div>
-    <nav class="nav-section">
-      <div class="nav-label">Overview</div>
-      <button class="nav-item active" onclick="navigate('overview')">📊 Overview</button>
-    </nav>
-    <nav class="nav-section">
-      <div class="nav-label">Money</div>
-      <button class="nav-item" onclick="navigate('income')">💵 Income</button>
-    </nav>
-    <nav class="nav-section">
-      <div class="nav-label">Expenses</div>
-      <button class="nav-item" onclick="navigate('fixed')">📌 Fixed Expenses</button>
-      <button class="nav-item" onclick="navigate('daily')">🛒 Daily Expenses</button>
-    </nav>
-    <nav class="nav-section">
-      <div class="nav-label">Analysis</div>
-      <button class="nav-item" onclick="navigate('analytics');renderAnalytics()">📈 Analytics</button>
-    </nav>
-    <div class="sidebar-bottom">
-      <div class="user-info" id="user-email"></div>
-      <button class="nav-item btn-logout" onclick="doLogout()" style="margin-top:8px">🚪 Sign Out</button>
-    </div>
-  </aside>
-
-  <div class="main-column">
-    <header class="topbar">
-      <div class="topbar-title" id="page-title">Overview</div>
-    </header>
-    <main class="main-content">
-
-      <!-- OVERVIEW -->
-      <div class="page active" id="page-overview">
-        <div class="page-header">
-          <h1 id="overview-heading">May 2026 — Budget Overview</h1>
-          <p>Your financial snapshot for the selected month.</p>
-        </div>
-        <div class="kpi-grid">
-          <div class="card"><div class="card-title">Total Income</div><div class="card-value positive" id="kpi-income">€0.00</div><div class="card-sub">Salary + extras</div></div>
-          <div class="card"><div class="card-title">Fixed Expenses</div><div class="card-value" id="kpi-fixed">€0.00</div><div class="card-sub">Rent, insurance…</div></div>
-          <div class="card"><div class="card-title">Daily Expenses</div><div class="card-value" id="kpi-daily">€0.00</div><div class="card-sub">Groceries, food…</div></div>
-          <div class="card"><div class="card-title">Balance</div><div class="card-value" id="kpi-balance">€0.00</div><div class="card-sub">Income − Expenses</div></div>
-          <div class="card" style="grid-column:span 2"><div class="card-title">Spending by Bank Account</div><div id="bank-breakdown"></div></div>
-        </div>
-      </div>
-
-      <!-- INCOME -->
-      <div class="page" id="page-income">
-        <div class="page-header"><h1>💵 Income</h1><p>Add salary, part-time work, and other income.</p></div>
-        <div class="card" style="margin-bottom:20px">
-          <div class="card-title">Add Income</div>
-          <div class="form-grid">
-            <div class="form-group"><label>Date</label><input id="income-date" type="date" class="form-input"/></div>
-            <div class="form-group"><label>Type</label>
-              <select id="income-type" class="form-input">
-                <option>Blocked Account</option><option>Part-time Work</option><option>Freelance</option><option>Scholarship</option><option>Other</option>
-              </select>
-            </div>
-            <div class="form-group"><label>Description</label><input id="income-desc" type="text" class="form-input" placeholder="e.g. McDonald's wages"/></div>
-            <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00"/></div>
-          </div>
-          <button class="btn-add" onclick="addIncome()">+ Add Income</button>
-        </div>
-        <div class="card"><div class="card-title">Income Entries</div>
-          <div class="table-wrap"><table class="data-table">
-            <thead><tr><th>Date</th><th>Description</th><th>Type</th><th style="text-align:right">Amount</th><th></th></tr></thead>
-            <tbody id="income-table"></tbody>
-          </table></div>
-          <div id="income-empty" class="empty-state">No income recorded yet.</div>
-        </div>
-      </div>
-
-      <!-- FIXED EXPENSES -->
-      <div class="page" id="page-fixed">
-        <div class="page-header"><h1>📌 Fixed Expenses</h1><p>Monthly recurring costs.</p></div>
-        <div class="card" style="margin-bottom:20px">
-          <div class="card-title">Add Fixed Expense</div>
-          <div class="form-grid">
-            <div class="form-group"><label>Date</label><input id="fixed-date" type="date" class="form-input"/></div>
-            <div class="form-group"><label>Category</label>
-              <select id="fixed-category" class="form-input">
-                <option>Rent</option><option>Health Insurance</option><option>Phone Recharge</option><option>Streaming</option><option>Gym</option><option>Other Fixed</option>
-              </select>
-            </div>
-            <div class="form-group"><label>Description</label><input id="fixed-desc" type="text" class="form-input" placeholder="e.g. Zimmer rent"/></div>
-            <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00"/></div>
-          </div>
-          <button class="btn-add" onclick="addFixed()">+ Add Fixed Expense</button>
-        </div>
-        <div class="card"><div class="card-title">Fixed Expense Entries</div>
-          <div class="table-wrap"><table class="data-table">
-            <thead><tr><th>Date</th><th>Description</th><th>Category</th><th style="text-align:right">Amount</th><th></th></tr></thead>
-            <tbody id="fixed-table"></tbody>
-          </table></div>
-          <div id="fixed-empty" class="empty-state">No fixed expenses yet.</div>
-        </div>
-      </div>
-
-      <!-- DAILY EXPENSES -->
-      <div class="page" id="page-daily">
-        <div class="page-header"><h1>🛒 Daily Expenses</h1><p>Groceries, food, transport, personal expenses.</p></div>
-        <div class="card" style="margin-bottom:20px">
-          <div class="card-title">Add Daily Expense</div>
-          <div class="form-grid">
-            <div class="form-group"><label>Date</label><input id="daily-date" type="date" class="form-input"/></div>
-            <div class="form-group"><label>Category</label>
-              <select id="daily-category" class="form-input">
-                <option value="Groceries">🛒 Groceries (Rewe/Lidl/Kaufland)</option>
-                <option value="Food & Dining">🍽️ Food & Dining (Restaurant/Delivery)</option>
-                <option value="Transport">🚌 Transport (Bus/Train extra)</option>
-                <option value="Personal Care">🧴 Personal Care (Toiletries/Hygiene)</option>
-                <option value="Clothing">👕 Clothing</option>
-                <option value="Medical">💊 Medical / Pharmacy</option>
-                <option value="Entertainment">🎬 Entertainment (Cinema/Events)</option>
-                <option value="Study">📚 Study (Books/Stationery)</option>
-                <option value="Electronics">💻 Electronics / Tech</option>
-                <option value="Household">🏠 Household Items</option>
-                <option value="Coffee & Snacks">☕ Coffee / Snacks</option>
-                <option value="Other Daily">📦 Other Daily</option>
-              </select>
-            </div>
-            <div class="form-group"><label>Bank Account</label>
-              <select id="daily-bank" class="form-input">
-                <option value="Deutsche Bank">🏦 Deutsche Bank</option>
-                <option value="Expatrio">💳 Expatrio</option>
-                <option value="Cash">💵 Cash</option>
-              </select>
-            </div>
-            <div class="form-group"><label>Description</label><input id="daily-desc" type="text" class="form-input" placeholder="e.g. Rewe groceries"/></div>
-            <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00"/></div>
-          </div>
-          <button class="btn-add" onclick="addDaily()">+ Add Daily Expense</button>
-        </div>
-        <div class="card"><div class="card-title">Daily Expense Entries</div>
-          <div class="table-wrap"><table class="data-table">
-            <thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Bank</th><th style="text-align:right">Amount</th><th></th></tr></thead>
-            <tbody id="daily-table"></tbody>
-          </table></div>
-          <div id="daily-empty" class="empty-state">No daily expenses yet.</div>
-        </div>
-      </div>
-
-      <!-- ANALYTICS -->
-      <div class="page" id="page-analytics">
-        <div class="page-header"><h1>📈 Analytics</h1><p>Spending breakdown for the selected month.</p></div>
-        <div class="two-col">
-          <div class="card"><div class="card-title">Spending by Category</div><div class="chart-wrap"><canvas id="doughnut-chart"></canvas></div></div>
-          <div class="card"><div class="card-title">Spending by Bank Account</div><div class="chart-wrap"><canvas id="bank-chart"></canvas></div></div>
-        </div>
-        <div class="card"><div class="card-title">Monthly Summary</div><div id="analytics-summary"></div></div>
-      </div>
-
-    </main>
   </div>
-</div>
+
+  <!-- BOTTOM NAV (mobile) -->
+  <nav class="bottom-nav">
+    <button class="bottom-nav-btn active" data-page="overview" onclick="navigate('overview')">
+      <span class="bn-icon">📊</span><span>Overview</span>
+    </button>
+    <button class="bottom-nav-btn" data-page="income" onclick="navigate('income')">
+      <span class="bn-icon">💵</span><span>Income</span>
+    </button>
+    <button class="bottom-nav-btn" data-page="fixed" onclick="navigate('fixed')">
+      <span class="bn-icon">📌</span><span>Fixed</span>
+    </button>
+    <button class="bottom-nav-btn" data-page="daily" onclick="navigate('daily')">
+      <span class="bn-icon">🛒</span><span>Daily</span>
+    </button>
+    <button class="bottom-nav-btn" data-page="analytics" onclick="navigate('analytics');renderAnalytics()">
+      <span class="bn-icon">📈</span><span>Analytics</span>
+    </button>
+  </nav>
 </div>
 
 </body>
