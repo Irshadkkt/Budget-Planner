@@ -241,7 +241,6 @@
     window.renderAnalytics = function() {
       const t = totals(currentMonth);
       const d = getMonthData(currentMonth);
-      t.income=t.inc; t.totalExpense=t.exp; t.balance=t.bal;
       const palette=['#4f46e5','#ea580c','#22c55e','#eab308','#3b82f6','#ec4899','#14b8a6','#f97316','#8b5cf6','#06b6d4','#84cc16','#f43f5e'];
 
       const ctx = document.getElementById('doughnut-chart');
@@ -260,9 +259,10 @@
 
       const bctx = document.getElementById('bank-chart');
       if(bctx){
-        const db=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-        const exp=d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-        const cash=d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+        const allExp=[...d.daily,...d.fixed];
+        const db=allExp.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+        const exp=allExp.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+        const cash=allExp.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
         if(bankChart) bankChart.destroy();
         bankChart=new Chart(bctx,{
           type:'doughnut',
@@ -272,9 +272,10 @@
         });
       }
 
-      const db2=d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-      const exp2=d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-      const cash2=d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+      const allExp2=[...d.daily,...d.fixed];
+      const db2=allExp2.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+      const exp2=allExp2.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+      const cash2=allExp2.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
       const summary=document.getElementById('analytics-summary');
       if(summary) summary.innerHTML =
         '<div class="an-stat"><div class="an-stat-lbl">💵 Income</div><div class="an-stat-val" style="color:#4ade80">'+fmt(t.income)+'</div></div>'+
