@@ -138,9 +138,10 @@
       balEl.textContent = fmt(t.balance);
       balEl.className = 'card-value ' + (t.balance >= 0 ? 'positive' : 'negative');
       const d = getMonthData(currentMonth);
-      const db = d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-      const exp = d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-      const cash = d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+      const allBankExp = [...d.daily, ...d.fixed];
+      const db = allBankExp.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+      const exp = allBankExp.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+      const cash = allBankExp.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
       const bankEl = document.getElementById('bank-breakdown');
       if (bankEl) bankEl.innerHTML = `
         <div class="bank-row"><span>🏦 Deutsche Bank</span><span class="mono neg">-${fmt(db)}</span></div>
@@ -161,7 +162,7 @@
       if(wrap) wrap.style.display='block';
       if(empty) empty.style.display='none';
       tbody.innerHTML = d.map((e,i) => {
-        const bankBadge = section==='daily' ? `<div class="entry-bank" style="background:${e.bank==='Deutsche Bank'?'#0f172a':e.bank==='Expatrio'?'#1a1a2e':'#1f2937'};color:${e.bank==='Deutsche Bank'?'#60a5fa':e.bank==='Expatrio'?'#a78bfa':'#9ca3af'}">${e.bank||''}</div>` : '';
+        const bankBadge = (section==='daily'||section==='fixed') && e.bank ? `<div class="entry-bank" style="background:${e.bank==='Deutsche Bank'?'#0f172a':e.bank==='Expatrio'?'#1a1a2e':'#1f2937'};color:${e.bank==='Deutsche Bank'?'#60a5fa':e.bank==='Expatrio'?'#a78bfa':'#9ca3af'}">${e.bank}</div>` : '';
         const amtColor = section==='income' ? '#22c55e' : '#f97373';
         const prefix = section==='income' ? '+' : '-';
         return `<div class="entry-card">
@@ -204,10 +205,11 @@
     window.addFixed = async () => {
       const date = document.getElementById('fixed-date').value || todayStr();
       const cat = document.getElementById('fixed-category').value;
+      const bank = document.getElementById('fixed-bank').value;
       const desc = document.getElementById('fixed-desc').value || cat;
       const amount = parseFloat(document.getElementById('fixed-amount').value);
       if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
-      getMonthData(currentMonth).fixed.push({ date, category: cat, desc, amount });
+      getMonthData(currentMonth).fixed.push({ date, category: cat, bank, desc, amount });
       document.getElementById('fixed-amount').value='';
       document.getElementById('fixed-desc').value='';
       renderTable('fixed'); renderOverview();
@@ -663,6 +665,13 @@
               <div class="form-group"><label>Category</label>
                 <select id="fixed-category" class="form-input">
                   <option>Rent</option><option>Health Insurance</option><option>Phone Recharge</option><option>Streaming</option><option>Gym</option><option>Other Fixed</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Bank Account</label>
+                <select id="fixed-bank" class="form-input">
+                  <option value="Deutsche Bank">🏦 Deutsche Bank</option>
+                  <option value="Expatrio">💳 Expatrio</option>
+                  <option value="Cash">💵 Cash</option>
                 </select>
               </div>
               <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
