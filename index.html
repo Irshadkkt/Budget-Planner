@@ -88,6 +88,12 @@
 
     function fmt(n) { return '€' + (n||0).toFixed(2); }
     function todayStr() { return new Date().toISOString().split('T')[0]; }
+    function parseAmount(val) {
+      if (!val) return NaN;
+      // Replace comma decimal separator with dot (handles German locale on iPhone)
+      const cleaned = String(val).trim().replace(/,/g, '.');
+      return parseFloat(cleaned);
+    }
 
     function setTodayDates() {
       const today = todayStr();
@@ -192,7 +198,7 @@
       const date = document.getElementById('income-date').value || todayStr();
       const type = document.getElementById('income-type').value;
       const desc = document.getElementById('income-desc').value || type;
-      const amount = parseFloat(document.getElementById('income-amount').value);
+      const amount = parseAmount(document.getElementById('income-amount').value);
       if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
       getMonthData(currentMonth).income.push({ date, category: type, desc, amount });
       document.getElementById('income-amount').value='';
@@ -207,7 +213,7 @@
       const cat = document.getElementById('fixed-category').value;
       const bank = document.getElementById('fixed-bank').value;
       const desc = document.getElementById('fixed-desc').value || cat;
-      const amount = parseFloat(document.getElementById('fixed-amount').value);
+      const amount = parseAmount(document.getElementById('fixed-amount').value);
       if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
       getMonthData(currentMonth).fixed.push({ date, category: cat, bank, desc, amount });
       document.getElementById('fixed-amount').value='';
@@ -222,7 +228,7 @@
       const cat = document.getElementById('daily-category').value;
       const bank = document.getElementById('daily-bank').value;
       const desc = document.getElementById('daily-desc').value || cat;
-      const amount = parseFloat(document.getElementById('daily-amount').value);
+      const amount = parseAmount(document.getElementById('daily-amount').value);
       if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
       getMonthData(currentMonth).daily.push({ date, category: cat, bank, desc, amount });
       document.getElementById('daily-amount').value='';
@@ -643,7 +649,7 @@
                   <option>Salary</option><option>Part-time Work</option><option>Freelance</option><option>Scholarship</option><option>Other</option>
                 </select>
               </div>
-              <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" class="form-input" placeholder="0.00" autocomplete="off"/></div>
               <div class="form-group full"><label>Description</label><input id="income-desc" type="text" class="form-input" placeholder="e.g. McDonald's wages"/></div>
             </div>
             <button class="btn-add" onclick="addIncome()">+ Add Income</button>
@@ -674,7 +680,7 @@
                   <option value="Cash">💵 Cash</option>
                 </select>
               </div>
-              <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" class="form-input" placeholder="0.00" autocomplete="off"/></div>
               <div class="form-group full"><label>Description</label><input id="fixed-desc" type="text" class="form-input" placeholder="e.g. Zimmer rent"/></div>
             </div>
             <button class="btn-add" onclick="addFixed()">+ Add Fixed Expense</button>
@@ -716,7 +722,7 @@
                   <option value="Cash">💵 Cash</option>
                 </select>
               </div>
-              <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="text" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" class="form-input" placeholder="0.00" autocomplete="off"/></div>
               <div class="form-group full"><label>Description</label><input id="daily-desc" type="text" class="form-input" placeholder="e.g. Rewe groceries"/></div>
             </div>
             <button class="btn-add" onclick="addDaily()">+ Add Expense</button>
