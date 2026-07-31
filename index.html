@@ -1154,7 +1154,7 @@
     .save-state.saving{color:#6b7280}
     .save-state.saved{color:#4ade80}
     .save-state.error{color:#f87171}
-    .main-content{flex:1;padding:24px;overflow-y:auto;max-width:1100px;width:100%}
+    .main-content{flex:1;padding:24px;overflow-y:auto;max-width:1100px;width:100%;margin:0 auto}
     .bottom-nav{display:none}
 
     @media(max-width:768px){
@@ -1188,8 +1188,8 @@
     .ov-hero-top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:16px;gap:12px}
     .ov-hero-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#818cf8;font-weight:600;margin-bottom:4px}
     .ov-hero-month{font-size:20px;font-weight:700;color:#e0e7ff}
-    .ov-hero-bal-wrap{text-align:right}
-    .ov-hero-bal{font-family:'JetBrains Mono',monospace;font-size:26px;font-weight:700;color:#4ade80}
+    .ov-hero-bal-wrap{text-align:right;max-width:55%;min-width:0}
+    .ov-hero-bal{font-family:'JetBrains Mono',monospace;font-size:clamp(18px,6vw,26px);font-weight:700;color:#4ade80;overflow-wrap:anywhere;text-align:right}
     .ov-hero-bar-wrap{background:#1e293b;border-radius:999px;height:8px;overflow:hidden;margin-bottom:8px}
     .ov-hero-bar{height:100%;border-radius:999px;width:0%;background:#4ade80;transition:width .6s ease,background .4s}
     .ov-bar-label{font-size:12px;color:#94a3b8}
@@ -1237,12 +1237,13 @@
     /* KPI */
     .kpi-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:14px}
     @media(max-width:560px){.kpi-grid{grid-template-columns:1fr}}
-    .kpi-tile{background:#0a0f1e;border:1px solid #1e2a45;border-radius:14px;padding:14px;display:flex;align-items:center;gap:12px}
+    .kpi-tile{background:#0a0f1e;border:1px solid #1e2a45;border-radius:14px;padding:14px;display:flex;align-items:center;gap:12px;min-width:0;overflow:hidden}
     .income-tile{border-color:#14532d;background:linear-gradient(135deg,#052e16,#0a0f1e)}
     .fixed-tile,.daily-tile{border-color:#7c2d12;background:linear-gradient(135deg,#431407,#0a0f1e)}
     .kpi-tile-icon{font-size:26px;flex-shrink:0}
+    .kpi-tile-body{min-width:0;overflow:hidden}
     .kpi-tile-label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#6b7280;font-weight:600;margin-bottom:3px}
-    .kpi-tile-val{font-family:'JetBrains Mono',monospace;font-size:20px;font-weight:700}
+    .kpi-tile-val{font-family:'JetBrains Mono',monospace;font-size:clamp(15px,4.5vw,20px);font-weight:700;overflow-wrap:anywhere;line-height:1.2}
     .kpi-tile-val.green{color:#4ade80}
     .kpi-tile-val.red{color:#f87171}
     .kpi-tile-sub{font-size:11px;color:#4b5563;margin-top:2px}
@@ -1307,9 +1308,9 @@
     .chart-wrap{position:relative;height:220px}
     .chart-wrap-tall{position:relative;height:260px}
     .an-summary-bar{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap}
-    .an-stat{flex:1;min-width:100px;background:#0a0f1e;border:1px solid #1e2a45;border-radius:14px;padding:14px 16px}
+    .an-stat{flex:1 1 140px;min-width:0;background:#0a0f1e;border:1px solid #1e2a45;border-radius:14px;padding:14px 16px;overflow:hidden}
     .an-stat-lbl{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#6b7280;font-weight:600;margin-bottom:6px}
-    .an-stat-val{font-family:'JetBrains Mono',monospace;font-size:22px;font-weight:700}
+    .an-stat-val{font-family:'JetBrains Mono',monospace;font-size:clamp(16px,5vw,22px);font-weight:700;overflow-wrap:anywhere;line-height:1.2}
     .bank-legend{margin-top:14px;display:flex;flex-direction:column;gap:8px}
     .bl-item{display:flex;align-items:center;gap:8px;font-size:13px;color:#9ca3af}
     .bl-dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex-shrink:0}
@@ -1452,7 +1453,7 @@
           <div class="kpi-grid">
             <div class="kpi-tile income-tile">
               <div class="kpi-tile-icon">💵</div>
-              <div>
+              <div class="kpi-tile-body">
                 <div class="kpi-tile-label">Total Income</div>
                 <div class="kpi-tile-val green" id="kpi-income">€0.00</div>
                 <div class="kpi-tile-sub">Salary + extras</div>
@@ -1460,7 +1461,7 @@
             </div>
             <div class="kpi-tile fixed-tile">
               <div class="kpi-tile-icon">📌</div>
-              <div>
+              <div class="kpi-tile-body">
                 <div class="kpi-tile-label">Fixed Expenses</div>
                 <div class="kpi-tile-val red" id="kpi-fixed">€0.00</div>
                 <div class="kpi-tile-sub">Rent, insurance…</div>
@@ -1468,7 +1469,7 @@
             </div>
             <div class="kpi-tile daily-tile">
               <div class="kpi-tile-icon">🛒</div>
-              <div>
+              <div class="kpi-tile-body">
                 <div class="kpi-tile-label">Daily Expenses</div>
                 <div class="kpi-tile-val red" id="kpi-daily">€0.00</div>
                 <div class="kpi-tile-sub">Groceries, food…</div>
