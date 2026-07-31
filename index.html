@@ -89,6 +89,17 @@
     function fmt(n) { return '€' + (n||0).toFixed(2); }
     function todayStr() { return new Date().toISOString().split('T')[0]; }
 
+    // ── Robust amount parser: accepts "23.5", "23,5", " 23,50 " etc.
+    // Needed because iOS/Android show a comma-only decimal keyboard on
+    // German-region devices when the input is type="number" — parseFloat
+    // on a comma string returns NaN. Inputs are now type="text" so we
+    // control parsing ourselves.
+    function parseAmount(str) {
+      if (str === null || str === undefined) return NaN;
+      const cleaned = str.toString().trim().replace(',', '.');
+      return parseFloat(cleaned);
+    }
+
     function setTodayDates() {
       const today = todayStr();
       ['income-date','fixed-date','daily-date'].forEach(id => {
@@ -129,6 +140,17 @@
       renderOverview();
     };
 
+    // ── Bank breakdown now combines Daily + Fixed, since Fixed Expenses
+    // can carry a bank too (previously only Daily did).
+    function bankTotals(m) {
+      const d = getMonthData(m);
+      const allExp = [...d.daily, ...d.fixed];
+      const db   = allExp.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
+      const exp  = allExp.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
+      const cash = allExp.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+      return { db, exp, cash };
+    }
+
     function renderOverview() {
       const t = totals(currentMonth);
       document.getElementById('kpi-income').textContent = fmt(t.income);
@@ -137,15 +159,28 @@
       const balEl = document.getElementById('kpi-balance');
       balEl.textContent = fmt(t.balance);
       balEl.className = 'card-value ' + (t.balance >= 0 ? 'positive' : 'negative');
-      const d = getMonthData(currentMonth);
-      const db = d.daily.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-      const exp = d.daily.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-      const cash = d.daily.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
+
+      // Hero progress bar (income vs spent)
+      const bar = document.getElementById('ov-bar');
+      if (bar) {
+        const pct = t.income > 0 ? Math.min(100, (t.totalExpense / t.income) * 100) : 0;
+        bar.style.width = pct + '%';
+        bar.style.background = pct < 70 ? '#4ade80' : pct < 100 ? '#eab308' : '#f87171';
+      }
+
+      const { db, exp, cash } = bankTotals(currentMonth);
       const bankEl = document.getElementById('bank-breakdown');
       if (bankEl) bankEl.innerHTML = `
         <div class="bank-row"><span>🏦 Deutsche Bank</span><span class="mono neg">-${fmt(db)}</span></div>
         <div class="bank-row"><span>💳 Expatrio</span><span class="mono neg">-${fmt(exp)}</span></div>
         <div class="bank-row"><span>💵 Cash</span><span class="mono neg">-${fmt(cash)}</span></div>`;
+    }
+
+    function bankBadgeColor(bank) {
+      if (bank === 'Deutsche Bank') return { bg:'#0f172a', fg:'#60a5fa' };
+      if (bank === 'Expatrio') return { bg:'#1a1a2e', fg:'#a78bfa' };
+      if (bank === 'Cash') return { bg:'#1f2937', fg:'#9ca3af' };
+      return null;
     }
 
     function renderTable(section) {
@@ -161,7 +196,9 @@
       if(wrap) wrap.style.display='block';
       if(empty) empty.style.display='none';
       tbody.innerHTML = d.map((e,i) => {
-        const bankBadge = section==='daily' ? `<div class="entry-bank" style="background:${e.bank==='Deutsche Bank'?'#0f172a':e.bank==='Expatrio'?'#1a1a2e':'#1f2937'};color:${e.bank==='Deutsche Bank'?'#60a5fa':e.bank==='Expatrio'?'#a78bfa':'#9ca3af'}">${e.bank||''}</div>` : '';
+        // Bank badge now shows for both Daily AND Fixed entries
+        const bc = (section==='daily' || section==='fixed') ? bankBadgeColor(e.bank) : null;
+        const bankBadge = bc ? `<div class="entry-bank" style="background:${bc.bg};color:${bc.fg}">${e.bank}</div>` : '';
         const amtColor = section==='income' ? '#22c55e' : '#f97373';
         const prefix = section==='income' ? '+' : '-';
         return `<div class="entry-card">
@@ -191,8 +228,8 @@
       const date = document.getElementById('income-date').value || todayStr();
       const type = document.getElementById('income-type').value;
       const desc = document.getElementById('income-desc').value || type;
-      const amount = parseFloat(document.getElementById('income-amount').value);
-      if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
+      const amount = parseAmount(document.getElementById('income-amount').value);
+      if (!amount || isNaN(amount) || amount<=0) { alert('Enter a valid amount'); return; }
       getMonthData(currentMonth).income.push({ date, category: type, desc, amount });
       document.getElementById('income-amount').value='';
       document.getElementById('income-desc').value='';
@@ -204,10 +241,11 @@
     window.addFixed = async () => {
       const date = document.getElementById('fixed-date').value || todayStr();
       const cat = document.getElementById('fixed-category').value;
+      const bank = document.getElementById('fixed-bank').value;
       const desc = document.getElementById('fixed-desc').value || cat;
-      const amount = parseFloat(document.getElementById('fixed-amount').value);
-      if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
-      getMonthData(currentMonth).fixed.push({ date, category: cat, desc, amount });
+      const amount = parseAmount(document.getElementById('fixed-amount').value);
+      if (!amount || isNaN(amount) || amount<=0) { alert('Enter a valid amount'); return; }
+      getMonthData(currentMonth).fixed.push({ date, category: cat, bank, desc, amount });
       document.getElementById('fixed-amount').value='';
       document.getElementById('fixed-desc').value='';
       renderTable('fixed'); renderOverview();
@@ -220,8 +258,8 @@
       const cat = document.getElementById('daily-category').value;
       const bank = document.getElementById('daily-bank').value;
       const desc = document.getElementById('daily-desc').value || cat;
-      const amount = parseFloat(document.getElementById('daily-amount').value);
-      if (!amount || amount<=0) { alert('Enter a valid amount'); return; }
+      const amount = parseAmount(document.getElementById('daily-amount').value);
+      if (!amount || isNaN(amount) || amount<=0) { alert('Enter a valid amount'); return; }
       getMonthData(currentMonth).daily.push({ date, category: cat, bank, desc, amount });
       document.getElementById('daily-amount').value='';
       document.getElementById('daily-desc').value='';
@@ -257,12 +295,10 @@
         });
       }
 
+      const { db, exp, cash } = bankTotals(currentMonth);
+
       const bctx = document.getElementById('bank-chart');
       if(bctx){
-        const allExp=[...d.daily,...d.fixed];
-        const db=allExp.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-        const exp=allExp.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-        const cash=allExp.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
         if(bankChart) bankChart.destroy();
         bankChart=new Chart(bctx,{
           type:'doughnut',
@@ -272,10 +308,6 @@
         });
       }
 
-      const allExp2=[...d.daily,...d.fixed];
-      const db2=allExp2.filter(e=>e.bank==='Deutsche Bank').reduce((s,e)=>s+e.amount,0);
-      const exp2=allExp2.filter(e=>e.bank==='Expatrio').reduce((s,e)=>s+e.amount,0);
-      const cash2=allExp2.filter(e=>e.bank==='Cash').reduce((s,e)=>s+e.amount,0);
       const summary=document.getElementById('analytics-summary');
       if(summary) summary.innerHTML =
         '<div class="an-stat"><div class="an-stat-lbl">💵 Income</div><div class="an-stat-val" style="color:#4ade80">'+fmt(t.income)+'</div></div>'+
@@ -284,9 +316,9 @@
       const adb=document.getElementById('an-db-val');
       const aexp=document.getElementById('an-exp-val');
       const acsh=document.getElementById('an-cash-val');
-      if(adb)  adb.textContent=fmt(db2);
-      if(aexp) aexp.textContent=fmt(exp2);
-      if(acsh) acsh.textContent=fmt(cash2);
+      if(adb)  adb.textContent=fmt(db);
+      if(aexp) aexp.textContent=fmt(exp);
+      if(acsh) acsh.textContent=fmt(cash);
       const anm=document.getElementById('an-month');
       if(anm) anm.textContent=currentMonth;
       renderWeekly();
@@ -383,7 +415,6 @@
       if (rowsEl) {
         rowsEl.innerHTML = weeks.map((w, i) => {
           const total = weekTotals[i];
-          const today = new Date();
           const isCurrent = todayMid >= w.start && todayMid <= w.end;
           const s = w.start.toLocaleDateString('en-GB', {day:'numeric', month:'short'});
           const e = w.end.toLocaleDateString('en-GB', {day:'numeric', month:'short'});
@@ -400,25 +431,11 @@
 
     // ─── MONTHLY COMPARISON ───
     function renderMonthly() {
-      const months = ['Jan 2026','Feb 2026','Mar 2026','Apr 2026','May 2026','Jun 2026',
-                      'Jul 2026','Aug 2026','Sep 2026','Oct 2026','Nov 2026','Dec 2026',
-                      'Jan 2027','Feb 2027','Mar 2027','Apr 2027','May 2027'];
-
-      // Only show months that have data OR up to current
       const monthOrder = ['Jan 2026','Feb 2026','Mar 2026','Apr 2026','May 2026','Jun 2026',
                           'Jul 2026','Aug 2026','Sep 2026','Oct 2026','Nov 2026','Dec 2026',
                           'Jan 2027','Feb 2027','Mar 2027','Apr 2027','May 2027'];
       const curIdx = monthOrder.indexOf(currentMonth);
       const visibleMonths = monthOrder.slice(Math.max(0, curIdx - 5), curIdx + 1);
-
-      const monthTotals = visibleMonths.map(m => {
-        const d = getMonthData(m);
-        return {
-          month: m.split(' ')[0],
-          total: [...d.daily, ...d.fixed].reduce((s,e) => s + e.amount, 0),
-          income: d.income.reduce((s,e) => s + e.amount, 0),
-        };
-      });
 
       // Get all categories across visible months
       const allCats = new Set();
@@ -853,7 +870,7 @@
                   <option>Salary</option><option>Part-time Work</option><option>Freelance</option><option>Scholarship</option><option>Other</option>
                 </select>
               </div>
-              <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group"><label>Amount (€)</label><input id="income-amount" type="text" class="form-input" inputmode="decimal" placeholder="0.00"/></div>
               <div class="form-group full"><label>Description</label><input id="income-desc" type="text" class="form-input" placeholder="e.g. McDonald's wages"/></div>
             </div>
             <button class="btn-add" onclick="addIncome()">+ Add Income</button>
@@ -877,7 +894,14 @@
                   <option>Rent</option><option>Health Insurance</option><option>Phone Recharge</option><option>Streaming</option><option>Gym</option><option>Other Fixed</option>
                 </select>
               </div>
-              <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group"><label>Bank Account</label>
+                <select id="fixed-bank" class="form-input">
+                  <option value="Deutsche Bank">🏦 Deutsche Bank</option>
+                  <option value="Expatrio">💳 Expatrio</option>
+                  <option value="Cash">💵 Cash</option>
+                </select>
+              </div>
+              <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="text" class="form-input" inputmode="decimal" placeholder="0.00"/></div>
               <div class="form-group full"><label>Description</label><input id="fixed-desc" type="text" class="form-input" placeholder="e.g. Zimmer rent"/></div>
             </div>
             <button class="btn-add" onclick="addFixed()">+ Add Fixed Expense</button>
@@ -919,7 +943,7 @@
                   <option value="Cash">💵 Cash</option>
                 </select>
               </div>
-              <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="number" class="form-input" min="0" step="0.01" placeholder="0.00" inputmode="decimal"/></div>
+              <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="text" class="form-input" inputmode="decimal" placeholder="0.00"/></div>
               <div class="form-group full"><label>Description</label><input id="daily-desc" type="text" class="form-input" placeholder="e.g. Rewe groceries"/></div>
             </div>
             <button class="btn-add" onclick="addDaily()">+ Add Expense</button>
