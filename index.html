@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#050505" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Budget" />
+  <meta name="format-detection" content="telephone=no" />
   <title>Budget Planner</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300..700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
@@ -33,7 +39,15 @@
     let data = {};            // "Jul 2026" -> { income:[], fixed:[], daily:[] }
     let budgets = {};         // category -> monthly limit (number)
     let customCats = [];      // user-added daily categories
-    let settings = {};        // e.g. lastRate
+    let settings = {};        // e.g. lastRate, lastAccount, lastDailyCat
+    let accounts = [];        // [{name, icon, color}] — user-editable, replaces hardcoded banks
+
+    const DEFAULT_ACCOUNTS = [
+      { name:'Deutsche Bank', icon:'🏦', color:'#3b82f6' },
+      { name:'Revolut',       icon:'🟦', color:'#14b8a6' },
+      { name:'Expatrio',      icon:'💳', color:'#8b5cf6' },
+      { name:'Cash',          icon:'💵', color:'#6b7280' }
+    ];
     let editing = { income:null, fixed:null, daily:null };  // entry id being edited
     let search = { income:'', fixed:'', daily:'' };
 
@@ -90,6 +104,7 @@
         MONTH_LIST = buildMonthOptions();
         await loadFromFirestore();
         rebuildCategoryOptions();
+        rebuildAccountOptions();
         prefillRate();
         syncMonthUI();
         renderOverview();
@@ -127,7 +142,7 @@
       setSaveState('saving');
       try {
         await setDoc(doc(db, 'users', currentUser.uid), {
-          data, budgets, customCats, settings, lastUpdated: new Date().toISOString()
+          data, budgets, customCats, settings, accounts, lastUpdated: new Date().toISOString()
         });
         setSaveState('saved');
       } catch (e) {
@@ -156,6 +171,7 @@
           budgets    = raw.budgets    || {};
           customCats = raw.customCats || [];
           settings   = raw.settings   || {};
+          if (Array.isArray(raw.accounts) && raw.accounts.length) accounts = raw.accounts;
         }
       } catch (e) {
         showToast('⚠️ Could not load your data — check connection.', true);
@@ -167,6 +183,16 @@
     // Older entries had no id and no paid flag. Backfill them so edit/delete
     // work by id instead of fragile array position.
     function migrate() {
+      if (!accounts.length) {
+        accounts = DEFAULT_ACCOUNTS.map(a => ({...a}));
+        // any bank name already used in old entries stays selectable
+        Object.keys(data).forEach(m => {
+          [...(data[m].daily||[]), ...(data[m].fixed||[])].forEach(e => {
+            if (e.bank && !accounts.some(a => a.name === e.bank))
+              accounts.push({ name:e.bank, icon:'🏦', color:'#64748b' });
+          });
+        });
+      }
       Object.keys(data).forEach(m => {
         const d = data[m];
         ['income','fixed','daily'].forEach(sec => {
@@ -229,11 +255,79 @@
       return { income, fixed, daily, totalExpense: fixed+daily, balance: income-fixed-daily };
     }
 
+    function acct(name) {
+      return accounts.find(a => a.name === name) || { name, icon:'🏦', color:'#64748b' };
+    }
+
+    function rebuildAccountOptions() {
+      const html = accounts.map(a => `<option value="${esc(a.name)}">${a.icon} ${esc(a.name)}</option>`).join('');
+      ['fixed-bank','daily-bank'].forEach(id => {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        const prev = sel.value;
+        sel.innerHTML = html;
+        if (prev && accounts.some(a => a.name === prev)) sel.value = prev;
+        else if (settings.lastAccount && accounts.some(a => a.name === settings.lastAccount)) sel.value = settings.lastAccount;
+      });
+      renderQuickAddChips();
+    }
+
+    /* ─────────── ACCOUNTS MANAGER ─────────── */
+    window.openAccounts = () => {
+      renderAccountsList();
+      openSheet('accounts-sheet');
+    };
+    function renderAccountsList() {
+      const el = document.getElementById('accounts-list');
+      el.innerHTML = accounts.map((a, i) => `
+        <div class="acct-row">
+          <span class="acct-dot" style="background:${a.color}"></span>
+          <span class="acct-icon">${a.icon}</span>
+          <span class="acct-name">${esc(a.name)}</span>
+          <input type="color" class="acct-color" value="${a.color}" onchange="setAccountColor(${i}, this.value)" aria-label="Colour for ${esc(a.name)}"/>
+          <button class="acct-del" onclick="removeAccount(${i})" aria-label="Remove ${esc(a.name)}">Remove</button>
+        </div>`).join('') || '<div class="budget-empty">No accounts yet.</div>';
+    }
+    window.addAccount = async () => {
+      const name = document.getElementById('acct-new-name').value.trim();
+      const icon = document.getElementById('acct-new-icon').value.trim() || '🏦';
+      const color = document.getElementById('acct-new-color').value || '#64748b';
+      if (!name) { showToast('⚠️ Enter an account name', true); return; }
+      if (accounts.some(a => a.name.toLowerCase() === name.toLowerCase())) { showToast('⚠️ That account already exists', true); return; }
+      accounts.push({ name, icon, color });
+      document.getElementById('acct-new-name').value = '';
+      document.getElementById('acct-new-icon').value = '';
+      renderAccountsList(); rebuildAccountOptions(); refreshAfterAccountChange();
+      await saveToFirestore();
+      showToast(name + ' added');
+    };
+    window.setAccountColor = async (i, color) => {
+      accounts[i].color = color;
+      renderAccountsList(); refreshAfterAccountChange();
+      await saveToFirestore();
+    };
+    window.removeAccount = async (i) => {
+      const a = accounts[i];
+      if (accounts.length <= 1) { showToast('⚠️ Keep at least one account', true); return; }
+      if (!confirm(`Remove "${a.name}" from your account list?\n\nPast entries keep this name and still count in your totals — it just won't appear when adding new entries.`)) return;
+      accounts.splice(i, 1);
+      renderAccountsList(); rebuildAccountOptions(); refreshAfterAccountChange();
+      await saveToFirestore();
+    };
+    function refreshAfterAccountChange() {
+      const active = document.querySelector('.page.active');
+      const id = active ? active.id.replace('page-','') : 'overview';
+      if (id === 'overview') renderOverview();
+      else if (id === 'analytics') renderAnalytics();
+      else renderList(id);
+    }
+
     function bankTotals(m) {
       const d = getMonthData(m);
       const all = [...d.daily, ...d.fixed];
-      const t = { 'Deutsche Bank':0, 'Expatrio':0, 'Cash':0 };
-      all.forEach(e => { if (t[e.bank] !== undefined) t[e.bank] += e.amount; });
+      const t = {};
+      accounts.forEach(a => { t[a.name] = 0; });
+      all.forEach(e => { if (!e.bank) return; t[e.bank] = (t[e.bank]||0) + e.amount; });
       return t;
     }
 
@@ -320,7 +414,11 @@
           </div>
           <div class="pace-grid">
             <div class="pace-item">
-              <div class="pace-lbl">Daily average</div>
+              <div class="pace-lbl">Safe to spend</div>
+              <div class="pace-val mono" style="color:${t.income - t.totalExpense > 0 ? '#4ade80' : '#f87171'}">${fmt(Math.max(0,(t.income - t.totalExpense)/Math.max(1,daysLeft+1)))}<span class="pace-unit">/day</span></div>
+            </div>
+            <div class="pace-item">
+              <div class="pace-lbl">Your daily average</div>
               <div class="pace-val mono">${fmt(dailyRate)}<span class="pace-unit">/day</span></div>
             </div>
             <div class="pace-item">
@@ -415,27 +513,23 @@
 
       // ── Bank breakdown with % share
       const bt = bankTotals(currentMonth);
-      const totalBank = bt['Deutsche Bank'] + bt['Expatrio'] + bt['Cash'];
-      const icons = { 'Deutsche Bank':'🏦', 'Expatrio':'💳', 'Cash':'💵' };
-      const dots  = { 'Deutsche Bank':'#3b82f6', 'Expatrio':'#8b5cf6', 'Cash':'#6b7280' };
-      document.getElementById('bank-breakdown').innerHTML = Object.keys(bt).map(b => {
+      const totalBank = Object.values(bt).reduce((s,v)=>s+v,0);
+      const names = Object.keys(bt).sort((a,b) => bt[b]-bt[a]);
+      document.getElementById('bank-breakdown').innerHTML = names.map(b => {
+        const a = acct(b);
         const share = totalBank > 0 ? Math.round((bt[b]/totalBank)*100) : 0;
         return `<div class="bank-row">
-          <span class="bank-row-lft"><span class="bdot" style="background:${dots[b]}"></span>${icons[b]} ${b}</span>
-          <span><span class="bank-share">${share}%</span><span class="mono neg">-${fmt(bt[b])}</span></span>
+          <span class="bank-row-lft"><span class="bdot" style="background:${a.color}"></span>${a.icon} ${esc(b)}</span>
+          <span><span class="bank-share">${share}%</span><span class="mono neg">${bt[b] > 0 ? '-' + fmt(bt[b]) : fmt(0)}</span></span>
         </div>`;
       }).join('');
     }
 
     /* ─────────── ENTRY LISTS (sorted, searchable, editable) ─────────── */
     function bankBadge(bank) {
-      const map = {
-        'Deutsche Bank': {bg:'#0f172a', fg:'#60a5fa'},
-        'Expatrio':      {bg:'#1a1a2e', fg:'#a78bfa'},
-        'Cash':          {bg:'#1f2937', fg:'#9ca3af'}
-      };
-      const c = map[bank];
-      return c ? `<span class="entry-bank" style="background:${c.bg};color:${c.fg}">${esc(bank)}</span>` : '';
+      if (!bank) return '';
+      const a = acct(bank);
+      return `<span class="entry-bank" style="background:${a.color}22;color:${a.color};border:1px solid ${a.color}44">${a.icon} ${esc(bank)}</span>`;
     }
 
     function renderList(section) {
@@ -468,7 +562,7 @@
 
       listEl.innerHTML = shown.map(e => {
         const isEditing = editing[section] === e.id;
-        const amtColor = section==='income' ? '#22c55e' : '#f97373';
+        const amtColor = section==='income' ? '#22c55e' : '#e5e7eb';
         const prefix = section==='income' ? '+' : '-';
         const badge = (section==='daily'||section==='fixed') ? bankBadge(e.bank) : '';
         const paidPill = section==='fixed'
@@ -535,7 +629,11 @@
         document.getElementById('income-rate').value = e.rate || '';
       } else {
         setCategoryValue(section, e.category);
-        document.getElementById(section+'-bank').value = e.bank || 'Deutsche Bank';
+        if (e.bank && !accounts.some(a => a.name === e.bank)) {
+          accounts.push({ name:e.bank, icon:'🏦', color:'#64748b' });
+          rebuildAccountOptions();
+        }
+        document.getElementById(section+'-bank').value = e.bank || accounts[0].name;
       }
       document.getElementById(section+'-form-title').textContent = 'Edit entry';
       document.getElementById(section+'-submit').textContent = '✓ Save changes';
@@ -598,6 +696,7 @@
         if (prev) fsel.value = prev;
       }
       refreshDescSuggestions();
+      renderQuickAddChips();
     }
 
     function setCategoryValue(section, val) {
@@ -633,6 +732,9 @@
         });
         dl.innerHTML = [...seen].slice(0,60).map(d=>`<option value="${esc(d)}">`).join('');
       });
+      const qdl = document.getElementById('qa-desc-list');
+      const ddl = document.getElementById('daily-desc-list');
+      if (qdl && ddl) qdl.innerHTML = ddl.innerHTML;
     }
 
     /* ─────────── INCOME (hours × rate) ─────────── */
@@ -739,6 +841,7 @@
       const cat = document.getElementById('daily-category').value;
       if (cat === '__new__') { showToast('⚠️ Pick a category first', true); return; }
       const bank = document.getElementById('daily-bank').value;
+      settings.lastAccount = bank;
       const desc = document.getElementById('daily-desc').value.trim() || cat;
       const amount = parseAmount(document.getElementById('daily-amount').value);
       if (isNaN(amount) || amount<=0) { showToast('⚠️ Enter a valid amount', true); return; }
@@ -757,6 +860,75 @@
       }
       refreshDescSuggestions();
       renderList('daily'); renderOverview();
+      await saveToFirestore();
+    };
+
+
+    /* ─────────── BOTTOM SHEETS ─────────── */
+    function openSheet(id) {
+      document.getElementById('sheet-backdrop').classList.add('show');
+      document.getElementById(id).classList.add('show');
+      document.body.classList.add('no-scroll');
+    }
+    window.closeSheets = () => {
+      document.getElementById('sheet-backdrop').classList.remove('show');
+      document.querySelectorAll('.sheet').forEach(s => s.classList.remove('show'));
+      document.body.classList.remove('no-scroll');
+    };
+
+    /* ─────────── QUICK ADD (daily expense in 2 taps) ─────────── */
+    let qa = { cat:null, account:null };
+    function shortCatLabel(v) {
+      const base = BASE_DAILY_CATS.find(c => c[0] === v);
+      if (!base) return '🏷️ ' + v;
+      return base[1].split(' (')[0];
+    }
+    function renderQuickAddChips() {
+      const catEl = document.getElementById('qa-cats');
+      const accEl = document.getElementById('qa-accounts');
+      if (!catEl || !accEl) return;
+      const cats = [...BASE_DAILY_CATS.map(c => c[0]), ...customCats];
+      if (!qa.cat || !cats.includes(qa.cat)) qa.cat = settings.lastDailyCat && cats.includes(settings.lastDailyCat) ? settings.lastDailyCat : cats[0];
+      if (!qa.account || !accounts.some(a => a.name === qa.account))
+        qa.account = settings.lastAccount && accounts.some(a => a.name === settings.lastAccount) ? settings.lastAccount : (accounts[0] && accounts[0].name);
+      catEl.innerHTML = cats.map(c =>
+        `<button type="button" class="chip ${c===qa.cat?'on':''}" data-v="${esc(c)}" onclick="qaPickCat(this, this.dataset.v)">${esc(shortCatLabel(c))}</button>`).join('');
+      accEl.innerHTML = accounts.map(a =>
+        `<button type="button" class="chip ${a.name===qa.account?'on':''}" style="--chip:${a.color}" data-v="${esc(a.name)}" onclick="qaPickAcct(this, this.dataset.v)">${a.icon} ${esc(a.name)}</button>`).join('');
+    }
+    window.qaPickCat = (btn, c) => {
+      qa.cat = c;
+      btn.parentElement.querySelectorAll('.chip').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+    };
+    window.qaPickAcct = (btn, a) => {
+      qa.account = a;
+      btn.parentElement.querySelectorAll('.chip').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+    };
+    window.openQuickAdd = () => {
+      renderQuickAddChips();
+      document.getElementById('qa-amount').value = '';
+      document.getElementById('qa-desc').value = '';
+      document.getElementById('qa-date').value = todayStr();
+      openSheet('qa-sheet');
+      setTimeout(() => document.getElementById('qa-amount').focus(), 250);
+    };
+    window.saveQuickAdd = async () => {
+      const amount = parseAmount(document.getElementById('qa-amount').value);
+      if (isNaN(amount) || amount <= 0) { showToast('⚠️ Enter a valid amount', true); return; }
+      if (!qa.account) { showToast('⚠️ Add an account first', true); return; }
+      const date = document.getElementById('qa-date').value || todayStr();
+      const desc = document.getElementById('qa-desc').value.trim() || qa.cat;
+      // file it under the month of its date, not whatever month is being viewed
+      const month = monthLabel(parseLocalDate(date));
+      getMonthData(month).daily.push({ id: uid(), date, category: qa.cat, bank: qa.account, desc, amount });
+      settings.lastAccount = qa.account;
+      settings.lastDailyCat = qa.cat;
+      closeSheets();
+      refreshDescSuggestions();
+      refreshAfterAccountChange();
+      showToast(`${fmt(amount)} · ${shortCatLabel(qa.cat)} added`);
       await saveToFirestore();
     };
 
@@ -952,8 +1124,12 @@
         if(bankChart) bankChart.destroy();
         bankChart=new Chart(bctx,{
           type:'doughnut',
-          data:{labels:['Deutsche Bank','Expatrio','Cash'],
-                datasets:[{data:[bt['Deutsche Bank'],bt['Expatrio'],bt['Cash']],backgroundColor:['#3b82f6','#8b5cf6','#6b7280'],borderWidth:0}]},
+          data:(() => {
+            const names = Object.keys(bt).filter(n => bt[n] > 0);
+            return names.length
+              ? { labels:names, datasets:[{ data:names.map(n=>bt[n]), backgroundColor:names.map(n=>acct(n).color), borderWidth:0 }] }
+              : { labels:['No data'], datasets:[{ data:[1], backgroundColor:['#1f2937'], borderWidth:0 }] };
+          })(),
           options:{responsive:true,maintainAspectRatio:false,cutout:'62%',
             plugins:{legend:{labels:{color:'#9ca3af',font:{size:11},boxWidth:12}},
             tooltip:{callbacks:{label:c=>c.label+': '+fmt(c.parsed)}}}}
@@ -966,9 +1142,10 @@
         '<div class="an-stat"><div class="an-stat-lbl">💸 Expenses</div><div class="an-stat-val" style="color:#f87171">'+fmt(t.totalExpense)+'</div></div>'+
         '<div class="an-stat"><div class="an-stat-lbl">💰 Balance</div><div class="an-stat-val" style="color:'+(t.balance>=0?'#4ade80':'#f87171')+'">'+fmt(t.balance)+'</div></div>';
 
-      document.getElementById('an-db-val').textContent   = fmt(bt['Deutsche Bank']);
-      document.getElementById('an-exp-val').textContent  = fmt(bt['Expatrio']);
-      document.getElementById('an-cash-val').textContent = fmt(bt['Cash']);
+      document.getElementById('bank-legend').innerHTML = Object.keys(bt)
+        .sort((a,b) => bt[b]-bt[a])
+        .map(n => `<div class="bl-item"><span class="bl-dot" style="background:${acct(n).color}"></span>${acct(n).icon} ${esc(n)} <span class="bl-val">${fmt(bt[n])}</span></div>`)
+        .join('');
 
       renderBudgets();
       renderWeekly();
@@ -1203,8 +1380,8 @@
     .pace-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap}
     .pace-title{font-size:12px;font-weight:600;color:#e5e7eb}
     .pace-days{font-size:11px;color:#fbbf24;background:#292117;padding:3px 10px;border-radius:999px}
-    .pace-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:12px}
-    @media(max-width:560px){.pace-grid{grid-template-columns:1fr;gap:10px}}
+    .pace-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
+    @media(max-width:860px){.pace-grid{grid-template-columns:repeat(2,1fr);gap:14px 12px}}
     .pace-lbl{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280;margin-bottom:2px}
     .pace-val{font-size:18px;font-weight:700}
     .pace-unit{font-size:11px;color:#6b7280;font-weight:400;margin-left:2px}
@@ -1360,6 +1537,107 @@
     ::-webkit-scrollbar{width:5px;height:5px}
     ::-webkit-scrollbar-track{background:transparent}
     ::-webkit-scrollbar-thumb{background:#27272a;border-radius:999px}
+    /* ═══════ iOS / iPhone FIXES ═══════ */
+    html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+    html,body{overflow-x:clip}
+    body{min-height:100vh;min-height:100dvh;-webkit-tap-highlight-color:transparent}
+    #auth-screen{min-height:100vh;min-height:100dvh;padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom))}
+    .sidebar{height:100vh;height:100dvh;padding-top:max(24px,env(safe-area-inset-top))}
+    .app-shell,.main-column{min-height:100vh;min-height:100dvh}
+    body.no-scroll{overflow:hidden}
+
+    /* selects lost their arrow with appearance:none — put one back */
+    select.form-input,.topbar-month select,.sidebar-month select{
+      -webkit-appearance:none;appearance:none;padding-right:34px;
+      background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat:no-repeat;background-position:right 12px center;background-size:12px}
+    /* iOS date inputs ignore width and collapse — force consistent box */
+    input[type='date'].form-input{min-height:46px;display:block;line-height:1.3}
+    input[type='date']::-webkit-date-and-time-value{text-align:left;margin:0}
+    input[type='date']::-webkit-calendar-picker-indicator{filter:invert(.7)}
+
+    @media(max-width:768px){
+      /* <16px inputs make Safari zoom the whole page on focus */
+      .form-input,.search-input,.auth-input,.topbar-month select,.qa-amount{font-size:16px}
+      .search-input{max-width:none}
+      .card-head{flex-direction:column;align-items:stretch}
+
+      .topbar{height:auto;min-height:calc(52px + env(safe-area-inset-top));
+        padding:env(safe-area-inset-top) max(14px,env(safe-area-inset-right)) 0 max(14px,env(safe-area-inset-left))}
+      .main-content{padding:16px max(16px,env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+      .bottom-nav{height:calc(62px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom)}
+      .bottom-nav-btn{min-height:44px}
+      #toast{bottom:calc(84px + env(safe-area-inset-bottom))}
+      .topbar-month select{max-width:34vw;padding-top:8px;padding-bottom:8px}
+
+      /* bigger, separated touch targets so edit and delete aren't mis-tapped */
+      .entry-actions{gap:14px}
+      .entry-edit,.entry-delete{min-width:40px;min-height:36px;padding:6px 12px;font-size:14px;border-radius:9px}
+      .paid-pill{padding:5px 12px;font-size:11px}
+    }
+
+    /* calmer entry list: expenses neutral, only income keeps colour */
+    #income-table,#fixed-table,#daily-table{gap:10px}
+    .entry-card{padding:14px}
+
+    /* topbar gear */
+    .topbar-gear{font-size:18px;padding:6px 4px;line-height:1}
+
+    /* ═══════ FAB ═══════ */
+    .fab{display:none}
+    @media(max-width:768px){
+      .fab{display:flex;align-items:center;justify-content:center;position:fixed;
+        right:max(18px,env(safe-area-inset-right));bottom:calc(78px + env(safe-area-inset-bottom));
+        width:56px;height:56px;border-radius:50%;background:#16a34a;color:#fff;font-size:30px;font-weight:300;line-height:1;
+        box-shadow:0 8px 24px rgba(22,163,74,.35),0 2px 6px rgba(0,0,0,.5);z-index:120}
+      .fab:active{transform:scale(.94)}
+    }
+
+    /* ═══════ BOTTOM SHEETS ═══════ */
+    .sheet-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);opacity:0;pointer-events:none;transition:opacity .25s;z-index:200}
+    .sheet-backdrop.show{opacity:1;pointer-events:auto}
+    .sheet{position:fixed;left:0;right:0;bottom:0;margin:0 auto;max-width:560px;max-height:90vh;max-height:90dvh;overflow-y:auto;
+      background:#0b0b0d;border:1px solid #1f1f1f;border-bottom:none;border-radius:22px 22px 0 0;
+      padding:8px 18px calc(18px + env(safe-area-inset-bottom));
+      transform:translateY(105%);visibility:hidden;transition:transform .3s cubic-bezier(.2,.8,.2,1),visibility 0s linear .3s;z-index:210;-webkit-overflow-scrolling:touch}
+    .sheet.show{transform:translateY(0);visibility:visible;transition:transform .3s cubic-bezier(.2,.8,.2,1),visibility 0s}
+    .sheet .btn-add{width:100%}
+    @media(min-width:769px){
+      .sheet{bottom:auto;top:50%;border-radius:20px;border-bottom:1px solid #1f1f1f;
+        transform:translateY(-40%) scale(.97);opacity:0;pointer-events:none;transition:transform .2s,opacity .2s,visibility 0s linear .2s}
+      .sheet.show{transform:translateY(-50%) scale(1);opacity:1;pointer-events:auto;transition:transform .2s,opacity .2s,visibility 0s}
+      .sheet-grip{display:none}
+    }
+    .sheet-grip{width:40px;height:5px;border-radius:99px;background:#2a2a2e;margin:4px auto 10px}
+    .sheet-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+    .sheet-title{font-size:16px;font-weight:700}
+    .sheet-close{width:34px;height:34px;border-radius:50%;background:#161618;color:#9ca3af;font-size:14px}
+
+    .qa-amount-wrap{display:flex;align-items:center;justify-content:center;gap:6px;padding:10px 0 14px}
+    .qa-euro{font-family:'JetBrains Mono',monospace;font-size:30px;color:#6b7280}
+    .qa-amount{font-family:'JetBrains Mono',monospace;font-size:40px !important;font-weight:700;background:none;border:none;outline:none;
+      color:#f9fafb;width:100%;max-width:240px;text-align:left;padding:0}
+    .qa-amount::placeholder{color:#374151}
+    .qa-label{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:#6b7280;font-weight:600;margin:10px 0 8px}
+    .chips{display:flex;flex-wrap:wrap;gap:8px}
+    .chip{padding:8px 13px;border-radius:999px;border:1px solid #222228;background:#111114;color:#cbd5e1;font-size:13px;min-height:38px}
+    .chip.on{background:var(--chip,#16a34a);border-color:var(--chip,#16a34a);color:#fff;font-weight:600}
+    .chip:not([style]).on{background:#16a34a;border-color:#16a34a}
+    .qa-row{display:grid;grid-template-columns:1fr 150px;gap:10px;margin-top:16px}
+    @media(max-width:400px){.qa-row{grid-template-columns:1fr}}
+    .qa-save{margin-top:16px;font-size:16px;padding:14px}
+
+    /* ═══════ ACCOUNTS ═══════ */
+    .acct-row{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid #151517}
+    .acct-row:last-child{border-bottom:none}
+    .acct-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+    .acct-icon{font-size:18px}
+    .acct-name{flex:1;font-size:15px;font-weight:500;min-width:0;overflow-wrap:anywhere}
+    .acct-color{width:36px;height:32px;border:1px solid #262626;border-radius:8px;background:none;padding:2px;cursor:pointer;flex-shrink:0}
+    .acct-del{font-size:12px;color:#fca5a5;background:#2a0f17;border-radius:8px;padding:7px 11px}
+    .acct-add{display:grid;grid-template-columns:62px 1fr 44px;gap:10px;align-items:center}
+    .acct-icon-in{text-align:center}
+    .entry-bank{white-space:nowrap}
   </style>
 </head>
 <body>
@@ -1407,6 +1685,8 @@
         <button class="nav-item" data-page="fixed" onclick="navigate('fixed')">📌 Fixed Expenses</button>
         <button class="nav-item" data-page="daily" onclick="navigate('daily')">🛒 Daily Expenses</button>
         <button class="nav-item" data-page="analytics" onclick="navigate('analytics')">📈 Analytics</button>
+        <div class="nav-label" style="margin-top:14px">Settings</div>
+        <button class="nav-item" onclick="openAccounts()">⚙️ Accounts</button>
       </nav>
       <div class="sidebar-bottom">
         <div class="user-info" id="user-email"></div>
@@ -1421,6 +1701,7 @@
           <span class="save-state" id="save-state"></span>
           <div class="topbar-month">
             <select id="month-select-mobile" onchange="changeMonth(this.value)"></select>
+            <button class="topbar-gear" onclick="openAccounts()" aria-label="Manage accounts">⚙️</button>
           </div>
         </div>
       </header>
@@ -1541,11 +1822,7 @@
                 <select id="fixed-category" class="form-input" onchange="onCategoryChange('fixed')"></select>
               </div>
               <div class="form-group"><label>Bank Account</label>
-                <select id="fixed-bank" class="form-input">
-                  <option value="Deutsche Bank">🏦 Deutsche Bank</option>
-                  <option value="Expatrio">💳 Expatrio</option>
-                  <option value="Cash">💵 Cash</option>
-                </select>
+                <select id="fixed-bank" class="form-input"></select>
               </div>
               <div class="form-group"><label>Amount (€)</label><input id="fixed-amount" type="text" class="form-input" inputmode="decimal" placeholder="0.00"/></div>
               <div class="form-group full"><label>Description</label>
@@ -1579,11 +1856,7 @@
                 <select id="daily-category" class="form-input" onchange="onCategoryChange('daily')"></select>
               </div>
               <div class="form-group"><label>Bank Account</label>
-                <select id="daily-bank" class="form-input">
-                  <option value="Deutsche Bank">🏦 Deutsche Bank</option>
-                  <option value="Expatrio">💳 Expatrio</option>
-                  <option value="Cash">💵 Cash</option>
-                </select>
+                <select id="daily-bank" class="form-input"></select>
               </div>
               <div class="form-group"><label>Amount (€)</label><input id="daily-amount" type="text" class="form-input" inputmode="decimal" placeholder="0.00"/></div>
               <div class="form-group full"><label>Description</label>
@@ -1619,11 +1892,8 @@
             <div class="card">
               <div class="card-title">Spending by Bank Account</div>
               <div class="chart-wrap"><canvas id="bank-chart"></canvas></div>
-              <div class="bank-legend">
-                <div class="bl-item"><span class="bl-dot" style="background:#3b82f6"></span>Deutsche Bank <span class="bl-val" id="an-db-val">€0.00</span></div>
-                <div class="bl-item"><span class="bl-dot" style="background:#8b5cf6"></span>Expatrio <span class="bl-val" id="an-exp-val">€0.00</span></div>
-                <div class="bl-item"><span class="bl-dot" style="background:#6b7280"></span>Cash <span class="bl-val" id="an-cash-val">€0.00</span></div>
-              </div>
+              <div class="bank-legend" id="bank-legend"></div>
+              <button class="btn-ghost" style="margin-top:12px" onclick="openAccounts()">⚙️ Manage accounts</button>
             </div>
           </div>
 
@@ -1677,6 +1947,49 @@
     <button class="bottom-nav-btn" data-page="daily" onclick="navigate('daily')"><span class="bn-icon">🛒</span><span>Daily</span></button>
     <button class="bottom-nav-btn" data-page="analytics" onclick="navigate('analytics')"><span class="bn-icon">📈</span><span>Analytics</span></button>
   </nav>
+
+  <!-- QUICK ADD -->
+  <button class="fab" onclick="openQuickAdd()" aria-label="Quick add expense">+</button>
+  <div class="sheet-backdrop" id="sheet-backdrop" onclick="closeSheets()"></div>
+
+  <div class="sheet" id="qa-sheet" role="dialog" aria-label="Quick add expense">
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Quick add expense</span>
+      <button class="sheet-close" onclick="closeSheets()" aria-label="Close">✕</button>
+    </div>
+    <div class="qa-amount-wrap">
+      <span class="qa-euro">€</span>
+      <input id="qa-amount" class="qa-amount" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off"
+        onkeydown="if(event.key==='Enter') saveQuickAdd()" />
+    </div>
+    <div class="qa-label">Category</div>
+    <div class="chips" id="qa-cats"></div>
+    <div class="qa-label">Paid with</div>
+    <div class="chips" id="qa-accounts"></div>
+    <div class="qa-row">
+      <input id="qa-desc" class="form-input" type="text" list="qa-desc-list" placeholder="Note (optional)" />
+      <datalist id="qa-desc-list"></datalist>
+      <input id="qa-date" class="form-input qa-date" type="date" />
+    </div>
+    <button class="btn-add qa-save" onclick="saveQuickAdd()">Add expense</button>
+  </div>
+
+  <div class="sheet" id="accounts-sheet" role="dialog" aria-label="Manage accounts">
+    <div class="sheet-grip"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">Your accounts</span>
+      <button class="sheet-close" onclick="closeSheets()" aria-label="Close">✕</button>
+    </div>
+    <div id="accounts-list"></div>
+    <div class="qa-label" style="margin-top:16px">Add an account</div>
+    <div class="acct-add">
+      <input id="acct-new-icon" class="form-input acct-icon-in" type="text" maxlength="4" placeholder="🏦" />
+      <input id="acct-new-name" class="form-input" type="text" placeholder="e.g. N26, PayPal…" onkeydown="if(event.key==='Enter') addAccount()" />
+      <input id="acct-new-color" class="acct-color" type="color" value="#f59e0b" aria-label="Account colour" />
+    </div>
+    <button class="btn-add" onclick="addAccount()">+ Add account</button>
+  </div>
 </div>
 
 </body>
