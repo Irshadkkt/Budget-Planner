@@ -1,0 +1,38 @@
+rules_version = '2';
+// Firestore security rules for Budget Planner / Irenify.
+// Publish: Firebase console → Firestore Database → Rules → paste this → test in the Rules Playground → Publish.
+// The Apple Pay function (api/pay.js) uses the service account, which skips these rules.
+// When a feature adds a NEW top-level field to users/{uid}, add it to the list in validBudget().
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    // The budget document may only contain the fields the app saves, each with the right type.
+    function validBudget(d) {
+      return d.keys().hasOnly(['data', 'budgets', 'customCats', 'settings', 'accounts', 'lastUpdated'])
+        && (!('data' in d) || d.data is map)
+        && (!('budgets' in d) || d.budgets is map)
+        && (!('customCats' in d) || (d.customCats is list && d.customCats.size() <= 200))
+        && (!('settings' in d) || d.settings is map)
+        && (!('accounts' in d) || (d.accounts is list && d.accounts.size() <= 50))
+        && (!('lastUpdated' in d) || d.lastUpdated is string);
+    }
+
+    // Each person can reach only their own budget. Nobody can delete it from the app.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && validBudget(request.resource.data);
+      allow delete: if false;
+
+      // Safety copies the app makes before an upgrade or a restore. Write-once: never changed or deleted.
+      match /backups/{backupId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && backupId.matches('^pre-(v[0-9]{1,4}|restore)-[0-9]{10,16}$');
+        allow update, delete: if false;
+      }
+    }
+  }
+}

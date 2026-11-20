@@ -349,7 +349,8 @@
       copy:'<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
       search:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
       logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
-      download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>'
+      download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+      upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>'
     };
     function svg(name, size = 20, sw = 2) {
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[name]}</svg>`;
@@ -429,19 +430,21 @@
     /* ─────────── PERSISTENCE ─────────── */
     let saveTimer = null;
     async function saveToFirestore() {
-      if (!currentUser) return;
+      if (!currentUser) return false;
       // Never write before your data has loaded: that would overwrite it with an empty budget.
-      if (!loaded) { showToast("Not saved: your data hasn't loaded yet. Reload the app.", true); return; }
+      if (!loaded) { showToast("Not saved: your data hasn't loaded yet. Reload the app.", true); return false; }
       setSaveState('saving');
       try {
         // JSON round-trip drops undefined fields, which Firestore rejects.
         const clean = JSON.parse(JSON.stringify({ data, budgets, customCats, settings, accounts }));
         await setDoc(doc(db, 'users', currentUser.uid), { ...clean, lastUpdated: new Date().toISOString() });
         setSaveState('saved');
+        return true;
       } catch (e) {
         setSaveState('error');
         showToast('Not saved. Check your connection and try again.', true);
         console.error('Firestore save failed:', e);
+        return false;
       }
     }
     function setSaveState(state) {
@@ -475,12 +478,21 @@
     function startSync() {
       return new Promise(resolve => {
         let first = true;
-        unsub = onSnapshot(doc(db, 'users', currentUser.uid), snap => {
+        unsub = onSnapshot(doc(db, 'users', currentUser.uid), async snap => {
           if (snap.metadata.hasPendingWrites) return;   // our own write echoing back
           const before = new Set(applePayIds());
           const changed = applyDoc(snap.exists() ? snap.data() : null);
+          if (first) {
+            first = false;
+            let save = changed && snap.exists();
+            if (!snap.exists()) settings.schemaVersion = SCHEMA_VERSION;   // brand-new account: nothing to upgrade
+            else if (await upgradeSchema(snap.data())) save = true;          // snap.data() is a fresh, untouched copy
+            loaded = true;
+            resolve();
+            if (save) saveToFirestore();
+            return;
+          }
           loaded = true;
-          if (first) { first = false; resolve(); if (changed && snap.exists()) saveToFirestore(); return; }
           const fresh = [];
           Object.keys(data).forEach(m => data[m].daily.forEach(e => { if (e.src === 'applepay' && !before.has(e.id)) fresh.push(e); }));
           syncMonthSelects();
@@ -496,7 +508,34 @@
         });
       });
     }
-    // Backfills ids, paid flags and accounts so older data keeps working.
+    /* Versioned upgrades.
+       settings.schemaVersion says which upgrades your data already has. Each step in MIGRATIONS
+       may only ADD missing fields with a default; it must never change or remove existing values.
+       Before any upgrade, an untouched copy of your data is saved to users/{uid}/backups/pre-v<N>-<time>.
+       To add a step: write MIGRATIONS[n], then raise SCHEMA_VERSION to n. */
+    const SCHEMA_VERSION = 1;
+    const MIGRATIONS = {
+      1: () => { if (!settings.currency) settings.currency = 'EUR'; }
+    };
+    function runMigrations(from) {
+      for (let v = from + 1; v <= SCHEMA_VERSION; v++) if (MIGRATIONS[v]) MIGRATIONS[v]();
+      settings.schemaVersion = SCHEMA_VERSION;
+    }
+    async function upgradeSchema(original) {
+      const from = Number(settings.schemaVersion) || 0;
+      if (from >= SCHEMA_VERSION) return false;
+      try {
+        await setDoc(doc(db, 'users', currentUser.uid, 'backups', 'pre-v' + SCHEMA_VERSION + '-' + Date.now()),
+          { ...JSON.parse(JSON.stringify(original)), backedUpAt: new Date().toISOString(), fromVersion: from });
+      } catch (e) {
+        // No safety copy, no upgrade. The app keeps working on the current version and tries again next time.
+        console.error('Safety copy failed, upgrade postponed:', e);
+        return false;
+      }
+      runMigrations(from);
+      return true;
+    }
+    // Repairs that run on every load: ids, paid flags and accounts, so older data keeps working.
     function migrate() {
       let changed = false;
       if (!accounts.length) {
@@ -1215,6 +1254,13 @@
           <div id="pay-reveal"></div>
         </div>
         <p class="note" style="padding:8px 4px 0;font-size:13px">Adds every Apple Pay payment automatically. Your key is never stored, only a fingerprint of it, and it can only add expenses.</p>
+        <div class="set-title" id="set-backup">Backup</div>
+        <div class="set-group">
+          <button class="set-row" style="width:100%;text-align:left" onclick="downloadBackup()">${svg('download', 18)}<span class="grow">Download backup</span><span class="muted" style="font-size:13px">${settings.lastBackupAt ? 'Last: ' + esc(new Date(settings.lastBackupAt).toLocaleDateString('en-GB', { day:'numeric', month:'short' })) : 'Never'}</span></button>
+          <button class="set-row" style="width:100%;text-align:left" onclick="document.getElementById('restore-file').click()">${svg('upload', 18)}<span class="grow">Restore from backup</span></button>
+          <input type="file" id="restore-file" accept="application/json,.json" hidden onchange="restoreBackup(this)">
+        </div>
+        <p class="note" style="padding:8px 4px 0;font-size:13px">A backup is one file with all your months, budgets, accounts and settings. Keep it in iCloud or Drive.</p>
         <div class="set-title">Export</div>
         <div class="set-group">
           <button class="set-row" style="width:100%;text-align:left" onclick="exportCSV('month')">${svg('download', 18)}<span class="grow">CSV, ${esc(currentMonth)}</span></button>
@@ -1315,6 +1361,88 @@
       downloadFile(scope === 'all' ? 'budget-all-months.csv' : `budget-${currentMonth.replace(' ', '-')}.csv`, buildCSV(months), 'text/csv;charset=utf-8;');
       showToast('CSV downloaded');
     };
+    /* ── BACKUP & RESTORE ── */
+    const BACKUP_MAX_BYTES = 5 * 1024 * 1024;
+    window.downloadBackup = async () => {
+      const s = { ...settings };
+      delete s.payKeyHash;   // the Apple Pay key stays tied to this account, never in a file
+      const backup = { app:'budget-planner', kind:'backup', format:1, exportedAt:new Date().toISOString(),
+        schemaVersion:SCHEMA_VERSION, data, budgets, customCats, settings:s, accounts };
+      downloadFile(`budget-backup-${todayStr()}.json`, JSON.stringify(backup, null, 2), 'application/json');
+      settings.lastBackupAt = new Date().toISOString();
+      showToast('Backup downloaded');
+      renderSettings();
+      await saveToFirestore();
+    };
+    // Returns an error message, or null if the file looks like a real backup from this app.
+    function checkBackup(b) {
+      if (!b || typeof b !== 'object' || b.app !== 'budget-planner' || b.kind !== 'backup') return "This isn't a Budget Planner backup file.";
+      if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) return 'This backup has no budget data in it.';
+      for (const m of Object.keys(b.data)) {
+        const [mn, yr] = m.split(' ');
+        if (!MONTH_NAMES.includes(mn) || !/^\d{4}$/.test(yr || '')) return `This backup has an unknown month ("${m}").`;
+        const d = b.data[m];
+        if (!d || typeof d !== 'object') return `${m} in this backup is damaged.`;
+        for (const sec of ['income','fixed','daily']) {
+          if (d[sec] === undefined) continue;
+          if (!Array.isArray(d[sec])) return `${m} in this backup is damaged.`;
+          for (const e of d[sec]) if (!e || typeof e !== 'object' || !Number.isFinite(Number(e.amount))) return `An entry in ${m} is damaged.`;
+        }
+      }
+      if (b.accounts !== undefined && !Array.isArray(b.accounts)) return 'The accounts in this backup are damaged.';
+      if (b.customCats !== undefined && !Array.isArray(b.customCats)) return 'The categories in this backup are damaged.';
+      if (b.budgets !== undefined && (typeof b.budgets !== 'object' || Array.isArray(b.budgets))) return 'The budgets in this backup are damaged.';
+      if (b.settings !== undefined && (typeof b.settings !== 'object' || Array.isArray(b.settings))) return 'The settings in this backup are damaged.';
+      return null;
+    }
+    window.restoreBackup = async (input) => {
+      const file = input.files && input.files[0];
+      input.value = '';                      // lets you pick the same file again
+      if (!file) return;
+      if (file.size > BACKUP_MAX_BYTES) { showToast('That file is too big to be a backup.', true); return; }
+      let b;
+      try { b = JSON.parse((await file.text()).replace(/^\uFEFF/, '')); }
+      catch { showToast("This file can't be read. Pick a backup .json file.", true); return; }
+      const problem = checkBackup(b);
+      if (problem) { showToast(problem, true); return; }
+
+      const months = Object.keys(b.data);
+      const entries = months.reduce((n, m) => n + ['income','fixed','daily'].reduce((k, sec) => k + (b.data[m][sec] || []).length, 0), 0);
+      const when = b.exportedAt && !isNaN(Date.parse(b.exportedAt)) ? new Date(b.exportedAt).toLocaleString('en-GB', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }) : 'an unknown date';
+      if (!confirm(`Restore the backup from ${when}?\n\n${months.length} month${months.length === 1 ? '' : 's'}, ${entries} entr${entries === 1 ? 'y' : 'ies'}.\n\nThis replaces everything in the app now, including Apple Pay payments added after that date. A copy of your current data is saved first.`)) return;
+      if (!loaded) { showToast("Your data hasn't loaded yet. Reload the app and try again.", true); return; }
+
+      // Safety copy of what's there now, so a restore can be undone.
+      try {
+        const now = JSON.parse(JSON.stringify({ data, budgets, customCats, settings, accounts }));
+        await setDoc(doc(db, 'users', currentUser.uid, 'backups', 'pre-restore-' + Date.now()), { ...now, backedUpAt: new Date().toISOString() });
+      } catch (e) {
+        console.error('Safety copy before restore failed:', e);
+        showToast("Couldn't save a safety copy first, so nothing was changed.", true);
+        return;
+      }
+
+      const keepKey = settings.payKeyHash;
+      data = {};
+      Object.keys(b.data).forEach(m => {
+        const d = b.data[m];
+        data[m] = { income:[], fixed:[], daily:[] };
+        ['income','fixed','daily'].forEach(sec => { data[m][sec] = (d[sec] || []).map(e => ({ ...e, amount: Number(e.amount) })); });
+      });
+      budgets    = b.budgets ? { ...b.budgets } : {};
+      customCats = Array.isArray(b.customCats) ? [...b.customCats] : [];
+      accounts   = Array.isArray(b.accounts) ? b.accounts.map(a => ({ ...a })) : [];
+      settings   = b.settings ? { ...b.settings } : {};
+      delete settings.payKeyHash;
+      if (keepKey) settings.payKeyHash = keepKey;   // Apple Pay keeps working with your current key
+      const from = Number(settings.schemaVersion) || 0;
+      migrate();
+      if (from < SCHEMA_VERSION) runMigrations(from);
+
+      syncMonthSelects(); render(); renderSettings();
+      if (await saveToFirestore()) showToast('Backup restored');
+    };
+
     window.printPDF = () => {
       const t = totals(currentMonth), d = getMonthData(currentMonth), cats = categoryTotals(currentMonth), bt = bankTotals(currentMonth);
       const rowsFor = (arr, showBank, showPaid) => arr.length
