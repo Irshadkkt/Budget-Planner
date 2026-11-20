@@ -282,9 +282,10 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged }
+    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged,
+             sendEmailVerification, sendPasswordResetEmail }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot }
+    import { getFirestore, doc, setDoc, onSnapshot, collection, getDocs, query, orderBy, limit }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -325,6 +326,7 @@
     let lastRealMonth = realCurrentMonth();
     let lastDeleted = null;   // for Undo
     let catOpen = null;       // category open in the category sheet
+    let needsSetup = false;   // brand-new account: show the first-time setup
 
     const DAILY_CATS = ['Groceries','Food & Dining','Transport','Personal Care','Clothing','Medical','Entertainment','Study','Electronics','Household','Coffee & Snacks','Other Daily'];
     const FIXED_CATS = ['Rent','Health Insurance','Phone Recharge','Internet','Streaming','Gym','Transport Pass','Other Fixed'];
@@ -332,6 +334,21 @@
     const CAT_LABEL = { 'Food & Dining':'Food & dining','Coffee & Snacks':'Coffee & snacks','Other Daily':'Other','Personal Care':'Personal care',
       'Health Insurance':'Health insurance','Phone Recharge':'Phone','Transport Pass':'Transport pass','Other Fixed':'Other bills','Part-time Work':'Part-time work' };
     const catLabel = c => CAT_LABEL[c] || c;
+    // Display only: switching currency changes the symbol and number format, never the amounts.
+    const CURRENCIES = {
+      EUR: { sym:'€', locale:'en-GB', name:'Euro' },
+      INR: { sym:'₹', locale:'en-IN', name:'Indian rupee' },
+      USD: { sym:'$', locale:'en-US', name:'US dollar' },
+      GBP: { sym:'£', locale:'en-GB', name:'British pound' }
+    };
+    // Suggested accounts for the first-time setup, by currency. People can add or remove any later.
+    const ACCOUNT_PRESETS = {
+      EUR: ['Deutsche Bank','Sparkasse','N26','Revolut','Expatrio','Fintiba','Commerzbank','ING','PayPal','Cash'],
+      INR: ['SBI','HDFC Bank','ICICI Bank','Axis Bank','Kotak','Federal Bank','Paytm','Credit card','Cash'],
+      USD: ['Checking','Savings','Credit card','Revolut','PayPal','Cash'],
+      GBP: ['Monzo','Revolut','Barclays','HSBC','Lloyds','Credit card','Cash']
+    };
+    const ACCOUNT_COLORS = ['#3b82f6','#14b8a6','#8b5cf6','#f59e0b','#ef4444','#22c55e','#ec4899','#06b6d4','#a3a3a3','#9ca3af'];
 
     /* ─────────── ICONS ─────────── */
     const I = {
@@ -405,7 +422,8 @@
         await startSync();
         syncMonthSelects();
         render();
-        if (pendingPay && loaded) { openFromPayment(pendingPay); pendingPay = null; }
+        if (needsSetup) openSetup();
+        else if (pendingPay && loaded) { openFromPayment(pendingPay); pendingPay = null; }
       } else {
         if (unsub) { unsub(); unsub = null; }
         currentUser = null;
@@ -422,8 +440,21 @@
     window.doRegister = async () => {
       const err = $('auth-error'); err.textContent = '';
       if ($('auth-pass').value.length < 6) { err.textContent = 'Password must be at least 6 characters.'; return; }
-      try { await createUserWithEmailAndPassword(auth, $('auth-email').value.trim(), $('auth-pass').value); }
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, $('auth-email').value.trim(), $('auth-pass').value);
+        try { await sendEmailVerification(cred.user); } catch (e) { console.error('Verification email failed:', e); }
+      }
       catch (e) { err.textContent = e.message.replace('Firebase: ', ''); }
+    };
+    window.doReset = async () => {
+      const err = $('auth-error'); err.textContent = '';
+      const email = $('auth-email').value.trim();
+      if (!email) { err.textContent = 'Enter your email above, then tap "Forgot password?" again.'; $('auth-email').focus(); return; }
+      try { await sendPasswordResetEmail(auth, email); }
+      catch (e) { if (e.code === 'auth/invalid-email') { err.textContent = "That email address doesn't look right."; return; } }
+      // Same message either way, so the form doesn't reveal which emails have accounts.
+      err.textContent = '';
+      showToast('If an account exists for ' + email + ', a reset link is on its way.');
     };
     window.doLogout = async () => { closeSheets(); await signOut(auth); };
 
@@ -457,7 +488,8 @@
     function resetState() {
       data = {}; budgets = {}; customCats = []; settings = {}; accounts = [];
       loaded = false; currentMonth = realCurrentMonth(); lastRealMonth = currentMonth;
-      view = 'home'; actFilter = 'all'; actSearch = ''; lastDeleted = null;
+      view = 'home'; actFilter = 'all'; actSearch = ''; lastDeleted = null; needsSetup = false;
+      applyCurrency();
     }
     function applyDoc(raw) {
       data = {};
@@ -466,7 +498,9 @@
       customCats = (raw && raw.customCats) || [];
       settings   = (raw && raw.settings)   || {};
       accounts   = raw && Array.isArray(raw.accounts) && raw.accounts.length ? raw.accounts : [];
-      return migrate();
+      const changed = migrate();
+      applyCurrency();
+      return changed;
     }
     // Live sync: changes made on another device (or by an Apple Pay shortcut) show up here,
     // and this device never saves over newer data it hasn't seen.
@@ -485,8 +519,11 @@
           if (first) {
             first = false;
             let save = changed && snap.exists();
-            if (!snap.exists()) settings.schemaVersion = SCHEMA_VERSION;   // brand-new account: nothing to upgrade
-            else if (await upgradeSchema(snap.data())) save = true;          // snap.data() is a fresh, untouched copy
+            if (!snap.exists()) { settings.schemaVersion = SCHEMA_VERSION; needsSetup = true; }   // brand-new account
+            else {
+              if (await upgradeSchema(snap.data())) save = true;            // snap.data() is a fresh, untouched copy
+              if (await monthlyAutoBackup(snap.data())) save = true;
+            }
             loaded = true;
             resolve();
             if (save) saveToFirestore();
@@ -535,6 +572,21 @@
       runMigrations(from);
       return true;
     }
+    // The first time the app opens each month, it saves a copy of your data to users/{uid}/backups/auto-YYYY-MM-<time>.
+    async function monthlyAutoBackup(original) {
+      const d = new Date();
+      const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      if (settings.lastAutoBackup === key) return false;
+      try {
+        await setDoc(doc(db, 'users', currentUser.uid, 'backups', 'auto-' + key + '-' + Date.now()),
+          { ...JSON.parse(JSON.stringify(original)), backedUpAt: new Date().toISOString(), auto: true });
+      } catch (e) {
+        console.error('Monthly backup failed, will try again next time:', e);
+        return false;
+      }
+      settings.lastAutoBackup = key;
+      return true;
+    }
     // Repairs that run on every load: ids, paid flags and accounts, so older data keeps working.
     function migrate() {
       let changed = false;
@@ -563,11 +615,20 @@
 
     /* ─────────── HELPERS ─────────── */
     function getMonthData(m) { if (!data[m]) data[m] = { income: [], fixed: [], daily: [] }; return data[m]; }
-    const nf = new Intl.NumberFormat('en-GB', { minimumFractionDigits:2, maximumFractionDigits:2 });
-    const nf0 = new Intl.NumberFormat('en-GB', { maximumFractionDigits:0 });
-    function fmt(n) { n = n || 0; return (n < 0 ? '−' : '') + '€' + nf.format(Math.abs(n)); }
-    function fmt0(n) { n = n || 0; return (n < -0.5 ? '−' : '') + '€' + nf0.format(Math.round(Math.abs(n))); }
-    function heroMoney(n) { const [w, c] = nf.format(Math.abs(n)).split('.'); return `${n < 0 ? '−' : ''}€${w}<small>.${c}</small>`; }
+    let nf, nf0, curSym = '€', curCode = 'EUR';
+    function applyCurrency() {
+      curCode = CURRENCIES[settings.currency] ? settings.currency : 'EUR';
+      const c = CURRENCIES[curCode];
+      curSym = c.sym;
+      nf  = new Intl.NumberFormat(c.locale, { minimumFractionDigits:2, maximumFractionDigits:2 });
+      nf0 = new Intl.NumberFormat(c.locale, { maximumFractionDigits:0 });
+      const a = $('es-amount-sym'); if (a) a.textContent = curSym;
+      const r = $('es-rate-lbl'); if (r) r.textContent = curSym + ' per hour';
+    }
+    applyCurrency();
+    function fmt(n) { n = n || 0; return (n < 0 ? '−' : '') + curSym + nf.format(Math.abs(n)); }
+    function fmt0(n) { n = n || 0; return (n < -0.5 ? '−' : '') + curSym + nf0.format(Math.round(Math.abs(n))); }
+    function heroMoney(n) { const [w, c] = nf.format(Math.abs(n)).split('.'); return `${n < 0 ? '−' : ''}${curSym}${w}<small>.${c}</small>`; }
     const round1 = n => Math.round(n * 10) / 10;
     const sum = arr => arr.reduce((s, e) => s + (e.amount || 0), 0);
     function todayStr() {
@@ -581,6 +642,7 @@
       if (str === null || str === undefined) return NaN;
       let s = String(str).replace(/[\s\u00a0]/g, '');
       if (/^-?\d{1,3}([.,]\d{3})+$/.test(s)) s = s.replace(/[.,]/g, '');        // 1.234 or 1,234 → thousands
+      if (!s.includes('.') && (s.match(/,/g) || []).length > 1) s = s.replace(/,/g, '');   // 1,00,000 (Indian grouping)
       const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
       if (lc > -1 && ld > -1) s = lc > ld ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
       else if (lc > -1) s = s.replace(',', '.');
@@ -660,7 +722,7 @@
         <button class="row-btn" onclick="openEdit('${e.type}','${e.id}')">
           <span class="ico ${isIn ? 'in' : ''}">${svg(ico, 18)}${a ? `<i class="acct" style="background:${safeColor(a.color)}"></i>` : ''}</span>
           <span class="row-main"><span class="row-title">${esc(e.desc)}</span><span class="row-meta">${esc(meta)}</span></span>
-          <span class="row-amt ${isIn ? 'in' : ''}">${isIn ? '+' : '−'}€${nf.format(e.amount)}</span>
+          <span class="row-amt ${isIn ? 'in' : ''}">${isIn ? '+' : '−'}${curSym}${nf.format(e.amount)}</span>
         </button></div>`;
     }
 
@@ -965,7 +1027,7 @@
 
     /* ── ENTRY SHEET (add + edit) ── */
     window.openAdd = (type = 'daily') => {
-      es = { mode:'add', type, id:null, origMonth:null, cat:null, account:null, incomeType:INCOME_TYPES[0] };
+      es = { mode:'add', type, id:null, origMonth:null, cat:null, account:null, incomeType:settings.incomeMode === 'salary' ? 'Salary' : INCOME_TYPES[0] };
       fillEntry({});
       openSheet('sheet-entry');
       setTimeout(() => $('es-amount').focus(), 320);
@@ -1188,7 +1250,7 @@
         </div>
         <span class="lbl">Monthly budget</span>
         <div class="set-group"><div class="set-row"><span class="grow muted">${limit ? `${fmt0(categoryTotals(currentMonth)[cat] || 0)} spent this month` : 'No limit set'}</span>
-          <input id="cat-budget" class="mini-in" type="text" inputmode="decimal" placeholder="€0" aria-label="Monthly budget for ${esc(catLabel(cat))}" value="${limit ? limit : ''}">
+          <input id="cat-budget" class="mini-in" type="text" inputmode="decimal" placeholder="${curSym}0" aria-label="Monthly budget for ${esc(catLabel(cat))}" value="${limit ? limit : ''}">
           <button class="txt-btn lime" onclick="saveCatBudget()">Save</button></div></div>
         ${shopRows ? `<span class="lbl">Where you spend it</span><div class="set-group">${shopRows}</div>` : ''}
         <span class="lbl">${esc(currentMonth)}</span>
@@ -1200,6 +1262,48 @@
       renderCategory(); render();
       showToast(v > 0 ? 'Budget saved' : 'Budget removed');
       await saveToFirestore();
+    };
+
+    /* ── FIRST-TIME SETUP (new accounts only) ── */
+    let setup = null;
+    window.openSetup = () => {
+      setup = { name:'', currency:'EUR', income:'hourly', accounts:new Set(['Cash']) };
+      renderSetup();
+      openSheet('sheet-setup');
+    };
+    function renderSetup() {
+      const presets = ACCOUNT_PRESETS[setup.currency];
+      [...setup.accounts].forEach(a => { if (!presets.includes(a)) setup.accounts.delete(a); });
+      const chip = (label, on, fn) => `<button type="button" class="chip" aria-pressed="${on}" onclick="${fn}" style="${on ? 'background:var(--lime);color:var(--ink);border-color:var(--lime);font-weight:600' : ''}">${esc(label)}</button>`;
+      $('setup-body').innerHTML = `
+        <div class="sheet-head"><h2>Welcome</h2></div>
+        <p class="note" style="margin:-4px 0 16px">Three quick choices. You can change all of them later in Settings.</p>
+        <div class="field"><label for="setup-name">Your name</label><input id="setup-name" class="input" placeholder="Shown on Home" value="${esc(setup.name)}" oninput="setupSet('name', this.value)"></div>
+        <span class="lbl">Currency</span>
+        <div class="seg" role="group" aria-label="Currency" style="margin-bottom:16px">${Object.keys(CURRENCIES).map(k => `<button type="button" aria-pressed="${setup.currency === k}" onclick="setupSet('currency','${k}')">${CURRENCIES[k].sym} ${k}</button>`).join('')}</div>
+        <span class="lbl">Your accounts</span>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px">${presets.map((a, i) => chip(a, setup.accounts.has(a), `setupAcct(${i})`)).join('')}</div>
+        <span class="lbl">How you're paid</span>
+        <div class="seg" role="group" aria-label="Income" style="margin-bottom:8px">
+          <button type="button" aria-pressed="${setup.income === 'hourly'}" onclick="setupSet('income','hourly')">By the hour</button>
+          <button type="button" aria-pressed="${setup.income === 'salary'}" onclick="setupSet('income','salary')">Fixed salary</button>
+        </div>
+        <p class="note" style="font-size:13px;margin-bottom:4px">${setup.income === 'hourly' ? 'Income entries open with hours × rate, so your pay is worked out for you.' : 'Income entries open as Salary.'}</p>
+        <div class="sheet-actions"><button class="btn btn-lime" onclick="finishSetup()">Start budgeting</button></div>`;
+    }
+    window.setupSet = (k, v) => { setup[k] = v; if (k !== 'name') renderSetup(); };
+    window.setupAcct = (i) => { const a = ACCOUNT_PRESETS[setup.currency][i]; if (!a) return; setup.accounts.has(a) ? setup.accounts.delete(a) : setup.accounts.add(a); renderSetup(); };
+    window.finishSetup = async () => {
+      if (!setup.accounts.size) { showToast('Pick at least one account', true); return; }
+      const presets = ACCOUNT_PRESETS[setup.currency];
+      accounts = presets.filter(a => setup.accounts.has(a)).map((name, i) => ({ name, icon:'🏦', color:ACCOUNT_COLORS[i % ACCOUNT_COLORS.length] }));
+      settings.name = setup.name.trim();
+      settings.currency = setup.currency;
+      settings.incomeMode = setup.income;
+      needsSetup = false;
+      applyCurrency();
+      closeSheets(); render();
+      if (await saveToFirestore()) showToast('All set. Add your first expense with the + button.');
     };
 
     /* ── SETTINGS SHEET ── */
@@ -1228,8 +1332,11 @@
         <div class="set-title">You</div>
         <div class="set-group">
           <div class="set-row"><label for="set-name" class="muted" style="width:90px">Name</label><input id="set-name" class="plain-in" placeholder="Shown on Home" value="${esc(settings.name || '')}" onchange="setName(this.value)"></div>
-          <div class="set-row"><span class="muted" style="width:90px">Email</span><span class="grow user-email">${esc(currentUser ? currentUser.email : '')}</span></div>
-          <div class="set-row"><label for="set-rate" class="muted" style="width:90px">Hourly rate</label><input id="set-rate" class="plain-in" type="text" inputmode="decimal" placeholder="€ per hour" value="${settings.lastRate || ''}" onchange="setRate(this.value)"></div>
+          <div class="set-row"><span class="muted" style="width:90px">Email</span><span class="grow user-email">${esc(currentUser ? currentUser.email : '')}</span>
+            ${currentUser && !currentUser.emailVerified ? '<button class="txt-btn lime" onclick="resendVerify()">Verify</button>' : ''}</div>
+          <div class="set-row"><label for="set-cur" class="muted" style="width:90px">Currency</label>
+            <select id="set-cur" class="mini-sel grow" onchange="setCurrency(this.value)">${Object.keys(CURRENCIES).map(k => `<option value="${k}" ${k === curCode ? 'selected' : ''}>${CURRENCIES[k].sym}  ${CURRENCIES[k].name}</option>`).join('')}</select></div>
+          <div class="set-row"><label for="set-rate" class="muted" style="width:90px">Hourly rate</label><input id="set-rate" class="plain-in" type="text" inputmode="decimal" placeholder="${curSym} per hour" value="${settings.lastRate || ''}" onchange="setRate(this.value)"></div>
         </div>
         <div class="set-title" id="set-accounts">Accounts</div>
         <div class="set-group">${accRows}
@@ -1243,7 +1350,7 @@
           ${avail.length ? '' : '<div class="set-row"><span class="grow muted">Every category has a budget.</span></div>'}
           <div class="set-row" ${avail.length ? '' : 'hidden'}>
             <select id="bud-new-cat" class="mini-sel" aria-label="Category">${avail.map(c => `<option value="${esc(c)}">${esc(catLabel(c))}</option>`).join('')}</select>
-            <input id="bud-new-amt" class="mini-in" type="text" inputmode="decimal" placeholder="€ limit" aria-label="Limit">
+            <input id="bud-new-amt" class="mini-in" type="text" inputmode="decimal" placeholder="${curSym} limit" aria-label="Limit">
             <button class="txt-btn lime" onclick="addBudget()">Add</button></div>
         </div>
         <div class="set-title" id="set-applepay">Apple Pay auto-add</div>
@@ -1258,9 +1365,11 @@
         <div class="set-group">
           <button class="set-row" style="width:100%;text-align:left" onclick="downloadBackup()">${svg('download', 18)}<span class="grow">Download backup</span><span class="muted" style="font-size:13px">${settings.lastBackupAt ? 'Last: ' + esc(new Date(settings.lastBackupAt).toLocaleDateString('en-GB', { day:'numeric', month:'short' })) : 'Never'}</span></button>
           <button class="set-row" style="width:100%;text-align:left" onclick="document.getElementById('restore-file').click()">${svg('upload', 18)}<span class="grow">Restore from backup</span></button>
-          <input type="file" id="restore-file" accept="application/json,.json" hidden onchange="restoreBackup(this)">
+          <button class="set-row" style="width:100%;text-align:left" onclick="toggleCloudBackups()">${svg('list', 18)}<span class="grow">Automatic backups</span><span class="muted" style="font-size:13px">${settings.lastAutoBackup ? 'Monthly · on' : 'Monthly'}</span></button>
+          <div id="cloud-backups"></div>
         </div>
-        <p class="note" style="padding:8px 4px 0;font-size:13px">A backup is one file with all your months, budgets, accounts and settings. Keep it in iCloud or Drive.</p>
+        <input type="file" id="restore-file" accept="application/json,.json" hidden onchange="restoreBackup(this)">
+        <p class="note" style="padding:8px 4px 0;font-size:13px">The app saves a copy every month on its own. Download a backup now and then to keep one in iCloud or Drive too.</p>
         <div class="set-title">Export</div>
         <div class="set-group">
           <button class="set-row" style="width:100%;text-align:left" onclick="exportCSV('month')">${svg('download', 18)}<span class="grow">CSV, ${esc(currentMonth)}</span></button>
@@ -1296,6 +1405,46 @@
     window.copyText = async (t) => {
       try { await navigator.clipboard.writeText(t); showToast('Copied'); }
       catch { showToast('Copy failed. Press and hold the text to copy it.', true); }
+    };
+    window.setCurrency = async (code) => {
+      if (!CURRENCIES[code] || code === curCode) return;
+      const hasData = Object.keys(data).some(m => ['income','fixed','daily'].some(sec => (data[m][sec] || []).length));
+      if (hasData && !confirm(`Show amounts in ${CURRENCIES[code].name} (${CURRENCIES[code].sym})?\n\nOnly the symbol and number format change. Amounts are not converted.`)) { renderSettings(); return; }
+      settings.currency = code;
+      applyCurrency(); render(); renderSettings();
+      await saveToFirestore();
+    };
+    window.resendVerify = async () => {
+      try { await sendEmailVerification(currentUser); showToast('Verification email sent to ' + currentUser.email); }
+      catch (e) { showToast(e.code === 'auth/too-many-requests' ? 'Too many tries. Wait a few minutes.' : 'Could not send the email. Try again later.', true); }
+    };
+    let cloudOpen = false;
+    window.toggleCloudBackups = async () => {
+      const box = $('cloud-backups'); if (!box) return;
+      cloudOpen = !cloudOpen;
+      if (!cloudOpen) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="set-row"><span class="grow muted">Loading…</span></div>';
+      try {
+        const snap = await getDocs(query(collection(db, 'users', currentUser.uid, 'backups'), orderBy('backedUpAt', 'desc'), limit(12)));
+        cloudList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (!cloudList.length) { box.innerHTML = '<div class="set-row"><span class="grow muted" style="white-space:normal">No saved copies yet. The first one is made the next time you open the app in a new month.</span></div>'; return; }
+        box.innerHTML = cloudList.map((b, i) => {
+          const n = Object.values(b.data || {}).reduce((k, d) => k + ['income','fixed','daily'].reduce((x, sec) => x + ((d || {})[sec] || []).length, 0), 0);
+          const kind = b.id.startsWith('auto-') ? 'Monthly' : b.id.startsWith('pre-restore') ? 'Before a restore' : 'Before an update';
+          const when = new Date(b.backedUpAt).toLocaleDateString('en-GB', { day:'numeric', month:'short', year:'numeric' });
+          return `<div class="set-row"><span class="grow">${esc(when)}<br><span class="muted" style="font-size:13px">${kind} · ${n} entr${n === 1 ? 'y' : 'ies'}</span></span><button class="txt-btn lime" onclick="restoreCloud(${i})">Restore</button></div>`;
+        }).join('');
+      } catch (e) {
+        console.error('Loading backups failed:', e);
+        box.innerHTML = '<div class="set-row"><span class="grow muted">Couldn\'t load saved copies. Check your connection.</span></div>';
+      }
+    };
+    let cloudList = [];
+    window.restoreCloud = async (i) => {
+      const b = cloudList[i]; if (!b) return;
+      await restoreFromObject({ app:'budget-planner', kind:'backup', exportedAt:b.backedUpAt, data:b.data || {},
+        budgets:b.budgets, customCats:b.customCats, settings:b.settings, accounts:b.accounts });
+      cloudOpen = false;
     };
     window.setName = async (v) => { settings.name = v.trim(); render(); await saveToFirestore(); };
     window.setRate = async (v) => { const r = parseAmount(v); if (r > 0) settings.lastRate = r; else delete settings.lastRate; await saveToFirestore(); };
@@ -1336,7 +1485,7 @@
     /* ─────────── EXPORT ─────────── */
     function csvEscape(v) { const s = String(v ?? ''); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
     function buildCSV(months) {
-      const rows = [['Month','Type','Date','Category','Description','Account','Paid','Hours','Rate','Amount (EUR)']];
+      const rows = [['Month','Type','Date','Category','Description','Account','Paid','Hours','Rate',`Amount (${curCode})`]];
       months.forEach(m => {
         const d = getMonthData(m);
         d.income.forEach(e => rows.push([m,'Income',e.date,e.category,e.desc,'','',e.hours || '',e.rate || '',e.amount.toFixed(2)]));
@@ -1403,6 +1552,9 @@
       let b;
       try { b = JSON.parse((await file.text()).replace(/^\uFEFF/, '')); }
       catch { showToast("This file can't be read. Pick a backup .json file.", true); return; }
+      await restoreFromObject(b);
+    };
+    async function restoreFromObject(b) {
       const problem = checkBackup(b);
       if (problem) { showToast(problem, true); return; }
 
@@ -1439,9 +1591,10 @@
       migrate();
       if (from < SCHEMA_VERSION) runMigrations(from);
 
+      applyCurrency();
       syncMonthSelects(); render(); renderSettings();
       if (await saveToFirestore()) showToast('Backup restored');
-    };
+    }
 
     window.printPDF = () => {
       const t = totals(currentMonth), d = getMonthData(currentMonth), cats = categoryTotals(currentMonth), bt = bankTotals(currentMonth);
@@ -1499,6 +1652,7 @@
       <button type="submit" class="btn btn-lime">Sign in</button>
       <button type="button" class="btn btn-ghost" onclick="doRegister()">Create account</button>
     </div>
+    <button type="button" class="txt-btn" style="margin-top:12px;color:var(--t2)" onclick="doReset()">Forgot password?</button>
     <p id="auth-error" class="auth-error" role="alert"></p>
   </form>
 </section>
@@ -1551,11 +1705,11 @@
       <button type="button" data-v="fixed" onclick="esType(this)">Bill</button>
       <button type="button" data-v="income" onclick="esType(this)">Income</button>
     </div>
-    <div class="amount-wrap"><span>€</span><input id="es-amount" class="amount-in" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off" aria-label="Amount" onkeydown="if(event.key==='Enter') saveEntry()"></div>
+    <div class="amount-wrap"><span id="es-amount-sym">€</span><input id="es-amount" class="amount-in" type="text" inputmode="decimal" placeholder="0,00" autocomplete="off" aria-label="Amount" onkeydown="if(event.key==='Enter') saveEntry()"></div>
     <div id="es-income-extra" hidden>
       <div class="grid2">
         <div class="field"><label for="es-hours">Hours worked</label><input id="es-hours" class="input" type="text" inputmode="decimal" placeholder="Optional" oninput="calcIncome()"></div>
-        <div class="field"><label for="es-rate">€ per hour</label><input id="es-rate" class="input" type="text" inputmode="decimal" placeholder="e.g. 13,50" oninput="calcIncome()"></div>
+        <div class="field"><label for="es-rate" id="es-rate-lbl">€ per hour</label><input id="es-rate" class="input" type="text" inputmode="decimal" placeholder="e.g. 13,50" oninput="calcIncome()"></div>
       </div>
       <p id="es-calc" class="calc"></p>
     </div>
@@ -1575,6 +1729,7 @@
   </div>
 
   <div id="sheet-cat" class="sheet" role="dialog" aria-modal="true" aria-label="Category"><div class="grip"></div><div id="cat-body"></div></div>
+  <div id="sheet-setup" class="sheet" role="dialog" aria-modal="true" aria-label="Set up your budget"><div class="grip"></div><div id="setup-body"></div></div>
   <div id="sheet-settings" class="sheet" role="dialog" aria-modal="true" aria-label="Settings"><div class="grip"></div><div id="settings-body"></div></div>
 </div>
 

@@ -15,3 +15,17 @@ Personal budget planner for tracking income, fixed costs and daily spending in e
 
 ## Run locally
 Serve the folder (for example with VS Code Live Server) and open it on `localhost`. Opening the file directly (`file://`) won't log in.
+
+## Accounts and currency
+- New accounts get a short first-time setup: name, currency (€, ₹, $, £), accounts from a list for that currency, and hourly vs fixed salary. Existing accounts skip it.
+- Settings → Currency changes only the symbol and number format (₹ uses Indian grouping, 1,00,000). Amounts are never converted.
+- Sign-up sends a verification email, and the login screen has "Forgot password?".
+
+## Backups and data safety
+- **Settings → Backup → Download backup** saves everything as one `.json` file (without the Apple Pay key). **Restore from backup** checks the file, asks first and saves a safety copy before replacing anything.
+- **Automatic monthly backup:** the first time the app opens each month, it saves a copy to `users/{uid}/backups/auto-YYYY-MM-<time>`. Settings → Backup → Automatic backups lists them, and each can be restored.
+- **Versioned upgrades:** `settings.schemaVersion` records which upgrades the data has. Steps in `MIGRATIONS` may only add missing fields. An untouched copy is saved before each upgrade; if that fails, the upgrade waits.
+- **Security rules** live in `firestore.rules`: owner-only access, a document shape check, no deletes, write-once backups. When a feature adds a new top-level field, add it to `validBudget()`.
+
+## Apple Pay auto-add
+`api/pay.js` (a Vercel function in Frankfurt, `fra1`) adds each Apple Pay payment sent by an iOS Shortcuts automation. It can only add expenses. The key is created in Settings, and only its SHA-256 hash is stored. It needs the Vercel environment variable `FIREBASE_SERVICE_ACCOUNT` (never commit that file).
