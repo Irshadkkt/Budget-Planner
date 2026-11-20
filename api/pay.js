@@ -22,6 +22,7 @@ const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov
 function parseAmount(raw) {
   let s = String(raw ?? '').replace(/[^\d.,-]/g, '');
   if (/^-?\d{1,3}([.,]\d{3})+$/.test(s)) s = s.replace(/[.,]/g, '');
+  if (!s.includes('.') && (s.match(/,/g) || []).length > 1) s = s.replace(/,/g, '');   // 1,00,000 (Indian grouping)
   const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
   if (lc > -1 && ld > -1) s = lc > ld ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
   else if (lc > -1) s = s.replace(',', '.');
