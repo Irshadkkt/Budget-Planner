@@ -9,6 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Budget" />
   <meta name="format-detection" content="telephone=no" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <title>Budget Planner</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
@@ -236,6 +237,7 @@
     .color-in{width:36px;height:34px;border:1px solid var(--s3);border-radius:9px;background:none;padding:2px;cursor:pointer;flex-shrink:0}
     .txt-btn{font-size:14px;font-weight:600;color:var(--t2);min-height:40px;padding:0 6px;flex-shrink:0}
     .txt-btn.bad{color:var(--bad)} .txt-btn.lime{color:var(--lime)}
+    .code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:#E5E5E5;user-select:all;-webkit-user-select:all}
     .shop{display:flex;justify-content:space-between;align-items:center;min-height:46px;font-size:15px}
     .shop+.shop{border-top:1px solid var(--line)}
 
@@ -243,6 +245,8 @@
       font-weight:600;font-size:14px;padding:12px 18px;border-radius:14px;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:120;max-width:88vw;text-align:center}
     #toast.show{opacity:1;transform:translateX(-50%)}
     #toast.err{background:var(--bad);color:#fff}
+    #toast.act{pointer-events:auto;display:flex;align-items:center;gap:14px}
+    .toast-act{font-weight:700;text-decoration:underline;min-height:32px}
 
     /* ── desktop ── */
     @media (min-width:900px){
@@ -280,7 +284,7 @@
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
     import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-    import { getFirestore, doc, setDoc, getDoc }
+    import { getFirestore, doc, setDoc, onSnapshot }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -316,6 +320,10 @@
     let actFilter = 'all', actSearch = '';
     let insPeriod = '6M';
     let es = null;            // entry sheet state
+    let loaded = false;       // true once your data has arrived; saving is blocked until then
+    let unsub = null;         // live-sync listener
+    let lastRealMonth = realCurrentMonth();
+    let lastDeleted = null;   // for Undo
     let catOpen = null;       // category open in the category sheet
 
     const DAILY_CATS = ['Groceries','Food & Dining','Transport','Personal Care','Clothing','Medical','Entertainment','Study','Electronics','Household','Coffee & Snacks','Other Daily'];
@@ -350,6 +358,14 @@
       el.insertAdjacentHTML('afterbegin', svg(el.dataset.icon, +(el.dataset.size || 20), +(el.dataset.sw || 2)));
     });
     const $ = id => document.getElementById(id);
+    // Read (and remove) a payment passed in the link by the Apple Pay shortcut.
+    let pendingPay = (() => {
+      const q = new URLSearchParams(location.search);
+      if (!q.has('amount')) return null;
+      const p = { amount:q.get('amount') || '', merchant:(q.get('merchant') || '').slice(0, 80), card:(q.get('card') || '').slice(0, 80) };
+      history.replaceState(null, '', location.pathname);
+      return p;
+    })();
 
     /* ─────────── MONTHS ─────────── */
     function monthLabel(d) { return MONTH_NAMES[d.getMonth()] + ' ' + d.getFullYear(); }
@@ -384,11 +400,15 @@
         $('auth-screen').hidden = true;
         $('app').hidden = false;
         document.querySelectorAll('.user-email').forEach(el => el.textContent = user.email);
-        await loadFromFirestore();
+        resetState();
+        await startSync();
         syncMonthSelects();
         render();
+        if (pendingPay && loaded) { openFromPayment(pendingPay); pendingPay = null; }
       } else {
+        if (unsub) { unsub(); unsub = null; }
         currentUser = null;
+        resetState();
         $('auth-screen').hidden = false;
         $('app').hidden = true;
       }
@@ -410,11 +430,13 @@
     let saveTimer = null;
     async function saveToFirestore() {
       if (!currentUser) return;
+      // Never write before your data has loaded: that would overwrite it with an empty budget.
+      if (!loaded) { showToast("Not saved: your data hasn't loaded yet. Reload the app.", true); return; }
       setSaveState('saving');
       try {
-        await setDoc(doc(db, 'users', currentUser.uid), {
-          data, budgets, customCats, settings, accounts, lastUpdated: new Date().toISOString()
-        });
+        // JSON round-trip drops undefined fields, which Firestore rejects.
+        const clean = JSON.parse(JSON.stringify({ data, budgets, customCats, settings, accounts }));
+        await setDoc(doc(db, 'users', currentUser.uid), { ...clean, lastUpdated: new Date().toISOString() });
         setSaveState('saved');
       } catch (e) {
         setSaveState('error');
@@ -429,27 +451,56 @@
       el.textContent = state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : 'Not saved';
       if (state === 'saved') saveTimer = setTimeout(() => { el.textContent = ''; }, 1800);
     }
-    async function loadFromFirestore() {
-      if (!currentUser) return;
-      try {
-        const snap = await getDoc(doc(db, 'users', currentUser.uid));
-        if (snap.exists()) {
-          const raw = snap.data();
-          if (raw.data) Object.keys(raw.data).forEach(m => { data[m] = raw.data[m]; });
-          budgets    = raw.budgets    || {};
-          customCats = raw.customCats || [];
-          settings   = raw.settings   || {};
-          if (Array.isArray(raw.accounts) && raw.accounts.length) accounts = raw.accounts;
-        }
-      } catch (e) {
-        showToast('Could not load your data. Check your connection.', true);
-        console.error('Firestore load failed:', e);
-      }
-      migrate();
+    function resetState() {
+      data = {}; budgets = {}; customCats = []; settings = {}; accounts = [];
+      loaded = false; currentMonth = realCurrentMonth(); lastRealMonth = currentMonth;
+      view = 'home'; actFilter = 'all'; actSearch = ''; lastDeleted = null;
+    }
+    function applyDoc(raw) {
+      data = {};
+      if (raw && raw.data) Object.keys(raw.data).forEach(m => { data[m] = raw.data[m]; });
+      budgets    = (raw && raw.budgets)    || {};
+      customCats = (raw && raw.customCats) || [];
+      settings   = (raw && raw.settings)   || {};
+      accounts   = raw && Array.isArray(raw.accounts) && raw.accounts.length ? raw.accounts : [];
+      return migrate();
+    }
+    // Live sync: changes made on another device (or by an Apple Pay shortcut) show up here,
+    // and this device never saves over newer data it hasn't seen.
+    function applePayIds() {
+      const ids = [];
+      Object.keys(data).forEach(m => (data[m].daily || []).forEach(e => { if (e.src === 'applepay') ids.push(e.id); }));
+      return ids;
+    }
+    function startSync() {
+      return new Promise(resolve => {
+        let first = true;
+        unsub = onSnapshot(doc(db, 'users', currentUser.uid), snap => {
+          if (snap.metadata.hasPendingWrites) return;   // our own write echoing back
+          const before = new Set(applePayIds());
+          const changed = applyDoc(snap.exists() ? snap.data() : null);
+          loaded = true;
+          if (first) { first = false; resolve(); if (changed && snap.exists()) saveToFirestore(); return; }
+          const fresh = [];
+          Object.keys(data).forEach(m => data[m].daily.forEach(e => { if (e.src === 'applepay' && !before.has(e.id)) fresh.push(e); }));
+          syncMonthSelects();
+          render();
+          if (fresh.length === 1) showToast(`${fmt(fresh[0].amount)} at ${fresh[0].desc} added from Apple Pay`);
+          else if (fresh.length > 1) showToast(`${fresh.length} Apple Pay payments added`);
+          if ($('sheet-settings').classList.contains('show')) renderSettings();
+          if ($('sheet-cat').classList.contains('show') && catOpen) renderCategory();
+        }, err => {
+          console.error('Firestore sync failed:', err);
+          if (first) { first = false; resolve(); }
+          if (!loaded) showToast("Couldn't load your data. Check your connection, then reload.", true);
+        });
+      });
     }
     // Backfills ids, paid flags and accounts so older data keeps working.
     function migrate() {
+      let changed = false;
       if (!accounts.length) {
+        changed = true;
         accounts = DEFAULT_ACCOUNTS.map(a => ({ ...a }));
         Object.keys(data).forEach(m => {
           [...(data[m].daily || []), ...(data[m].fixed || [])].forEach(e => {
@@ -462,11 +513,12 @@
         ['income','fixed','daily'].forEach(sec => {
           if (!Array.isArray(d[sec])) d[sec] = [];
           d[sec].forEach(e => {
-            if (!e.id || !/^[a-z0-9]+$/i.test(e.id)) e.id = uid();
-            if (sec === 'fixed' && typeof e.paid !== 'boolean') e.paid = false;
+            if (!e.id || !/^[a-z0-9]+$/i.test(e.id)) { e.id = uid(); changed = true; }
+            if (sec === 'fixed' && typeof e.paid !== 'boolean') { e.paid = false; changed = true; }
           });
         });
       });
+      return changed;
     }
     function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
@@ -486,7 +538,18 @@
     function parseLocalDate(str) { const [y, m, d] = str.split('-').map(Number); return new Date(y, m - 1, d); }
     function midnight(dt) { return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()); }
     // German iPhone keyboards type commas; parseFloat on "23,5" is NaN.
-    function parseAmount(str) { if (str === null || str === undefined) return NaN; return parseFloat(str.toString().trim().replace(',', '.')); }
+    function parseAmount(str) {
+      if (str === null || str === undefined) return NaN;
+      let s = String(str).replace(/[\s\u00a0]/g, '');
+      if (/^-?\d{1,3}([.,]\d{3})+$/.test(s)) s = s.replace(/[.,]/g, '');        // 1.234 or 1,234 → thousands
+      const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
+      if (lc > -1 && ld > -1) s = lc > ld ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+      else if (lc > -1) s = s.replace(',', '.');
+      const n = parseFloat(s);
+      return isNaN(n) ? NaN : Math.round(n * 100) / 100;
+    }
+    // Apple Pay gives amounts like "€12.50" or "12,50 €".
+    const moneyFromText = t => parseAmount(String(t || '').replace(/[^\d.,-]/g, ''));
     function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
     function safeColor(c) { return /^#[0-9a-f]{3,8}$/i.test(c || '') ? c : '#64748b'; }
     function defaultDateForMonth(label) {
@@ -538,6 +601,10 @@
         $('top-sub').textContent = currentMonth;
         $('top-title').textContent = view === 'activity' ? 'Activity' : 'Insights';
       }
+      if (!loaded) {
+        $('view').innerHTML = `<div class="list empty" style="margin-top:20px">Couldn't load your data. Check your connection.<button class="btn btn-lime" onclick="location.reload()">Try again</button></div>`;
+        return;
+      }
       $('view').innerHTML = view === 'home' ? homeHTML() : view === 'activity' ? activityHTML() : insightsHTML();
     }
     window.go = (v) => { view = v; render(); window.scrollTo(0, 0); };
@@ -547,7 +614,7 @@
       const a = e.bank ? acct(e.bank) : null;
       const ico = isIn ? 'income' : e.type === 'fixed' ? 'receipt' : 'bag';
       const sub = isIn && e.hours ? `${round1(e.hours)} h × ${fmt(e.rate || 0)}` : (e.bank || '');
-      const meta = [catLabel(e.category), sub, opts.date ? relDay(e.date) : ''].filter(Boolean).join(' · ');
+      const meta = [catLabel(e.category), sub, e.src === 'applepay' ? 'Apple Pay' : '', opts.date ? relDay(e.date) : ''].filter(Boolean).join(' · ');
       const lead = e.type === 'fixed' && opts.check
         ? `<button class="check ${e.paid ? 'on' : ''}" aria-pressed="${e.paid}" aria-label="${e.paid ? 'Paid' : 'Not paid'}: ${esc(e.desc)}" onclick="togglePaid('${e.id}')">${svg('check', 14, 3)}</button>` : '';
       return `<div class="row ${e.type === 'fixed' && e.paid && opts.check ? 'dim' : ''}">${lead}
@@ -564,7 +631,8 @@
       const st = monthStatus(currentMonth);
       const due = parseLocalDate(e.date);
       const diff = Math.round((midnight(new Date()) - due) / 86400000);
-      if (st !== 'future') {
+      if (st === 'past') return ['Unpaid', 'late'];
+      if (st === 'current') {
         if (diff > 0) return [`${diff} day${diff === 1 ? '' : 's'} late`, 'late'];
         if (diff === 0) return ['Due today', 'today'];
       }
@@ -738,7 +806,9 @@
       const per = months.map(m => { const t = totals(m); return { m, spend:t.totalExpense, inc:t.income, t }; });
       const totalSpend = per.reduce((s, p) => s + p.spend, 0), totalInc = per.reduce((s, p) => s + p.inc, 0);
       const saved = totalInc - totalSpend;
-      const active = per.filter(p => p.spend > 0 || p.inc > 0).length || 1;
+      const full = per.filter(p => monthStatus(p.m) === 'past' && (p.spend > 0 || p.inc > 0));
+      const basis = full.length ? full : per.filter(p => p.spend > 0 || p.inc > 0);
+      const avgSpend = basis.length ? basis.reduce((s, p) => s + p.spend, 0) / basis.length : 0;
 
       let tiles;
       if (months.length === 1) {
@@ -746,7 +816,7 @@
         tiles = `<div class="tile"><span class="tile-label">Spent</span><span class="tile-val">${fmt0(totalSpend)}</span><span class="tile-sub">${fmt0(t.fixed)} bills · ${fmt0(t.daily)} daily</span></div>
           <div class="tile"><span class="tile-label">${saved >= 0 ? 'Kept' : 'Over'}</span><span class="tile-val ${saved >= 0 ? 'pos' : 'bad'}">${fmt0(Math.abs(saved))}</span><span class="tile-sub">of ${fmt0(totalInc)} income</span></div>`;
       } else {
-        tiles = `<div class="tile"><span class="tile-label">Spent per month</span><span class="tile-val">${fmt0(totalSpend / active)}</span><span class="tile-sub">average</span></div>
+        tiles = `<div class="tile"><span class="tile-label">Spent per month</span><span class="tile-val">${fmt0(avgSpend)}</span><span class="tile-sub">${full.length ? `average of ${full.length} full month${full.length === 1 ? '' : 's'}` : 'so far'}</span></div>
           <div class="tile"><span class="tile-label">${saved >= 0 ? 'You saved' : 'You overspent'}</span><span class="tile-val ${saved >= 0 ? 'pos' : 'bad'}">${fmt0(Math.abs(saved))}</span><span class="tile-sub">in ${months.length} months</span></div>`;
       }
 
@@ -765,12 +835,12 @@
       } else {
         const max = Math.max(1, ...per.map(p => Math.max(p.spend, p.inc))) * 1.08;
         const cols = per.map(p => {
-          const cls = p.inc > 0 && p.spend > p.inc ? 'over' : p.m === realCurrentMonth() ? 'cur' : '';
+          const cls = p.spend > p.inc && p.spend > 0 && (p.inc > 0 || (totalInc > 0 && monthStatus(p.m) === 'past')) ? 'over' : p.m === realCurrentMonth() ? 'cur' : '';
           const inc = p.inc > 0 ? `<i class="inc" style="bottom:calc(${(p.inc / max * 100).toFixed(1)}% - 1px)"></i>` : '';
           return `<div class="col"><i class="b ${cls}" style="height:${(p.spend / max * 100).toFixed(1)}%"></i>${inc}</div>`;
         }).join('');
         const labels = per.map(p => `<span class="${p.m === currentMonth ? 'now' : ''}" ${months.length > 6 ? 'style="font-size:11px"' : ''}>${months.length > 6 ? p.m.slice(0, 1) : p.m.split(' ')[0]}</span>`).join('');
-        const overs = per.filter(p => p.inc > 0 && p.spend > p.inc);
+        const overs = per.filter(p => p.spend > p.inc && p.spend > 0 && (p.inc > 0 || (totalInc > 0 && monthStatus(p.m) === 'past')));
         const note = !totalSpend && !totalInc ? 'No entries in this period yet.'
           : overs.length ? `You spent more than you earned in ${overs.map(p => `${p.m.split(' ')[0]} (by ${fmt0(p.spend - p.inc)})`).join(', ')}.`
           : totalInc > 0 ? 'You stayed under your income every month in this period.' : 'Add income to compare it with your spending.';
@@ -828,17 +898,31 @@
     function openSheet(id) {
       document.querySelectorAll('.sheet.show').forEach(s => s.classList.remove('show'));
       if (!document.querySelector('.backdrop.show')) lastFocus = document.activeElement;
+      if (!document.body.dataset.lock) {
+        document.body.dataset.lock = String(window.scrollY);
+        Object.assign(document.body.style, { position:'fixed', top:`-${window.scrollY}px`, left:'0', right:'0' });
+      }
       $('backdrop').classList.add('show');
       $(id).classList.add('show');
-      document.body.style.overflow = 'hidden';
     }
     window.closeSheets = () => {
       document.querySelectorAll('.sheet.show').forEach(s => s.classList.remove('show'));
       $('backdrop').classList.remove('show');
-      document.body.style.overflow = '';
-      if (lastFocus && lastFocus.focus) lastFocus.focus();
+      if (document.body.dataset.lock) {
+        const y = +document.body.dataset.lock;
+        delete document.body.dataset.lock;
+        Object.assign(document.body.style, { position:'', top:'', left:'', right:'' });
+        window.scrollTo(0, y);
+      }
+      if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll:true });
     };
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.sheet.show')) closeSheets(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible' || !currentUser || !loaded) return;
+      const real = realCurrentMonth();
+      if (real !== lastRealMonth) { if (currentMonth === lastRealMonth) currentMonth = real; lastRealMonth = real; syncMonthSelects(); }
+      if (!document.querySelector('.sheet.show')) render();
+    });
 
     /* ── ENTRY SHEET (add + edit) ── */
     window.openAdd = (type = 'daily') => {
@@ -896,14 +980,43 @@
       Object.keys(data).forEach(m => (data[m][es.type] || []).forEach(x => { if (x.desc) seen.add(x.desc); }));
       $('es-desc-list').innerHTML = [...seen].slice(0, 80).map(x => `<option value="${esc(x)}">`).join('');
     }
-    window.esType = (btn) => { es.type = btn.dataset.v; es.cat = null; renderEntryType(); };
+    window.esType = (btn) => { es.type = btn.dataset.v; es.cat = null; es.pickedCat = false; renderEntryType(); };
+    function lastMatch(type, desc) {
+      const q = (desc || '').trim().toLowerCase(); if (!q) return null;
+      let best = null;
+      Object.keys(data).forEach(m => (data[m][type] || []).forEach(x => {
+        if ((x.desc || '').trim().toLowerCase() === q && (!best || x.date > best.date)) best = x;
+      }));
+      return best;
+    }
+    window.esSuggest = () => {
+      if (!es || es.mode !== 'add' || es.type === 'income') return;
+      const hit = lastMatch(es.type, $('es-desc').value);
+      if (!hit) return;
+      if (!es.pickedCat) es.cat = hit.category;
+      if (!es.pickedAcct && hit.bank && accounts.some(a => a.name === hit.bank)) es.account = hit.bank;
+      renderEntryType();
+    };
     window.esPick = (kind, btn) => {
       const v = btn.dataset.v;
-      if (kind === 'acct') es.account = v;
+      if (kind === 'acct') { es.account = v; es.pickedAcct = true; }
       else if (es.type === 'income') es.incomeType = v;
-      else es.cat = v;
+      else { es.cat = v; es.pickedCat = true; }
       btn.parentElement.querySelectorAll('.chip').forEach(b => { if (b.dataset.v !== undefined) b.setAttribute('aria-pressed', b === btn); });
     };
+    function openFromPayment(p) {
+      openAdd('daily');
+      const amount = moneyFromText(p.amount);
+      $('es-title').textContent = 'Apple Pay payment';
+      if (amount > 0) $('es-amount').value = amount.toFixed(2);
+      $('es-desc').value = p.merchant;
+      const card = p.card.toLowerCase();
+      const acc = accounts.find(a => card && (card.includes(a.name.toLowerCase()) || a.name.toLowerCase().includes(card.split(' ')[0])));
+      if (acc) { es.account = acc.name; es.pickedAcct = true; }
+      const hit = lastMatch('daily', p.merchant);
+      if (hit) { es.cat = hit.category; if (!acc && hit.bank) es.account = hit.bank; }
+      renderEntryType();
+    }
     window.calcIncome = () => {
       const h = parseAmount($('es-hours').value), r = parseAmount($('es-rate').value);
       if (h > 0 && r > 0) { $('es-amount').value = (h * r).toFixed(2); $('es-calc').textContent = `${h} h × ${fmt(r)} = ${fmt(h * r)}`; }
@@ -953,14 +1066,25 @@
       await saveToFirestore();
     };
     window.deleteEntry = async () => {
-      const arr = getMonthData(es.origMonth)[es.type];
-      const i = arr.findIndex(x => x.id === es.id);
-      if (i === -1) return;
-      if (!confirm(`Delete "${arr[i].desc}" (${fmt(arr[i].amount)})?\n\nThis can't be undone.`)) return;
-      arr.splice(i, 1);
+      const md = getMonthData(es.origMonth);
+      let sec = null, i = -1;
+      for (const s2 of ['income','fixed','daily']) { i = md[s2].findIndex(x => x.id === es.id); if (i > -1) { sec = s2; break; } }
+      if (!sec) return;
+      const entry = md[sec][i];
+      if (!confirm(`Delete "${entry.desc}" (${fmt(entry.amount)})?`)) return;
+      md[sec].splice(i, 1);
+      lastDeleted = { month:es.origMonth, sec, entry };
       closeSheets();
       render();
-      showToast('Deleted');
+      showToast('Deleted', false, { label:'Undo', fn:'undoDelete' });
+      await saveToFirestore();
+    };
+    window.undoDelete = async () => {
+      if (!lastDeleted) return;
+      getMonthData(lastDeleted.month)[lastDeleted.sec].push(lastDeleted.entry);
+      lastDeleted = null;
+      hideToast();
+      render();
       await saveToFirestore();
     };
     window.togglePaid = async (id) => {
@@ -1077,11 +1201,20 @@
         </div>
         <div class="set-title" id="set-budgets">Monthly budgets</div>
         <div class="set-group">${budRows}
-          <div class="set-row">
+          ${avail.length ? '' : '<div class="set-row"><span class="grow muted">Every category has a budget.</span></div>'}
+          <div class="set-row" ${avail.length ? '' : 'hidden'}>
             <select id="bud-new-cat" class="mini-sel" aria-label="Category">${avail.map(c => `<option value="${esc(c)}">${esc(catLabel(c))}</option>`).join('')}</select>
             <input id="bud-new-amt" class="mini-in" type="text" inputmode="decimal" placeholder="€ limit" aria-label="Limit">
             <button class="txt-btn lime" onclick="addBudget()">Add</button></div>
         </div>
+        <div class="set-title" id="set-applepay">Apple Pay auto-add</div>
+        <div class="set-group">
+          <div class="set-row"><span class="grow">${settings.payKeyHash ? '<span class="pos-t">On</span>' : 'Off'}</span>
+            ${settings.payKeyHash ? '<button class="txt-btn bad" onclick="payOff()">Turn off</button>' : ''}
+            <button class="txt-btn lime" onclick="payNewKey()">${settings.payKeyHash ? 'New key' : 'Turn on'}</button></div>
+          <div id="pay-reveal"></div>
+        </div>
+        <p class="note" style="padding:8px 4px 0;font-size:13px">Adds every Apple Pay payment automatically. Your key is never stored, only a fingerprint of it, and it can only add expenses.</p>
         <div class="set-title">Export</div>
         <div class="set-group">
           <button class="set-row" style="width:100%;text-align:left" onclick="exportCSV('month')">${svg('download', 18)}<span class="grow">CSV, ${esc(currentMonth)}</span></button>
@@ -1090,6 +1223,34 @@
         </div>
         <div class="sheet-actions"><button class="btn btn-ghost btn-bad" onclick="doLogout()">${svg('logout', 18)}Sign out</button></div>`;
     }
+    async function sha256hex(str) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    window.payNewKey = async () => {
+      if (settings.payKeyHash && !confirm('Make a new key? The old one stops working, so you will need to paste the new key into your Shortcut.')) return;
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      const key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      settings.payKeyHash = await sha256hex(key);
+      await saveToFirestore();
+      renderSettings();
+      const url = `${location.origin}/api/pay?u=${currentUser.uid}`;
+      $('pay-reveal').innerHTML = `
+        <div class="set-row"><span class="muted" style="width:40px">URL</span><code class="grow code">${esc(url)}</code><button class="txt-btn lime" data-copy="${esc(url)}" onclick="copyText(this.dataset.copy)">Copy</button></div>
+        <div class="set-row"><span class="muted" style="width:40px">Key</span><code class="grow code">${esc(key)}</code><button class="txt-btn lime" data-copy="${esc(key)}" onclick="copyText(this.dataset.copy)">Copy</button></div>
+        <div class="set-row"><span class="muted" style="white-space:normal;padding:8px 0">Paste both into your Shortcut now. The key is shown only this once.</span></div>`;
+    };
+    window.payOff = async () => {
+      if (!confirm('Turn off Apple Pay auto-add? Payments will stop being added until you turn it on again.')) return;
+      delete settings.payKeyHash;
+      await saveToFirestore();
+      renderSettings();
+    };
+    window.copyText = async (t) => {
+      try { await navigator.clipboard.writeText(t); showToast('Copied'); }
+      catch { showToast('Copy failed. Press and hold the text to copy it.', true); }
+    };
     window.setName = async (v) => { settings.name = v.trim(); render(); await saveToFirestore(); };
     window.setRate = async (v) => { const r = parseAmount(v); if (r > 0) settings.lastRate = r; else delete settings.lastRate; await saveToFirestore(); };
     window.addAccount = async () => {
@@ -1183,13 +1344,14 @@
 
     /* ─────────── TOAST ─────────── */
     let toastTimer = null;
-    function showToast(msg, isError) {
+    function showToast(msg, isError, action) {
       const t = $('toast');
-      t.textContent = msg;
-      t.className = 'show' + (isError ? ' err' : '');
+      t.innerHTML = esc(msg) + (action ? ` <button class="toast-act" onclick="${action.fn}()">${esc(action.label)}</button>` : '');
+      t.className = 'show' + (isError ? ' err' : '') + (action ? ' act' : '');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { t.className = ''; }, isError ? 4000 : 2200);
+      toastTimer = setTimeout(hideToast, action ? 6000 : isError ? 4000 : 2200);
     }
+    function hideToast() { $('toast').className = ''; }
   </script>
 </head>
 <body>
@@ -1273,7 +1435,7 @@
     <div id="es-cats" class="chips"></div>
     <div id="es-acct-wrap"><span class="lbl">Paid with</span><div id="es-accts" class="chips"></div></div>
     <div class="grid2" style="margin-top:16px">
-      <input id="es-desc" class="input" type="text" list="es-desc-list" aria-label="Note">
+      <input id="es-desc" class="input" type="text" list="es-desc-list" aria-label="Note" onchange="esSuggest()">
       <input id="es-date" class="input" type="date" aria-label="Date">
     </div>
     <datalist id="es-desc-list"></datalist>
