@@ -99,14 +99,6 @@ module.exports = async function handler(req, res) {
     const key = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     if (key.length < 32 || key.length > 200) return fail(401, 'Missing key');
 
-    let body = req.body;
-    if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
-    body = body || {};
-    const amount = parseAmount(body.amount);
-    if (!(amount > 0 && amount < 10000)) return fail(400, 'Bad amount');
-    const merchant = cleanText(body.merchant, 80) || 'Apple Pay';
-    const card = cleanText(body.card, 80).toLowerCase();
-
     const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
     if (!sa.client_email || !sa.private_key || !sa.project_id) return fail(500, 'Server not set up');
     const token = await getAccessToken(sa);
@@ -120,6 +112,16 @@ module.exports = async function handler(req, res) {
     const doc = fromFields((await r.json()).fields || {});
     const settings = doc.settings || {};
     if (!sameHash(sha256hex(key), settings.payKeyHash)) return fail(401, 'Wrong key');
+
+    // Checked after the key on purpose: a manual run in Shortcuts (no payment, so no amount)
+    // answers "Bad amount" only when the key is right, and "Wrong key" when it isn't.
+    let body = req.body;
+    if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
+    body = body || {};
+    const amount = parseAmount(body.amount);
+    if (!(amount > 0 && amount < 10000)) return fail(400, 'Bad amount');
+    const merchant = cleanText(body.merchant, 80) || 'Apple Pay';
+    const card = cleanText(body.card, 80).toLowerCase();
 
     const date = localDate(process.env.PAY_TZ || 'Europe/Berlin');
     const [y, m] = date.split('-').map(Number);
