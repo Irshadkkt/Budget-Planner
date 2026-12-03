@@ -134,7 +134,10 @@ function readPayments(body) {
     const p = makePayment(parts[0], parts[1], shop, card);
     if (p) list.push(p);
   }
-  return list.length ? list : (lines.length === 1 ? null : []);
+  // Lines without a usable amount (a manual test run, a broken line) are skipped, never fatal:
+  // otherwise one bad line would keep the iPhone queue from ever being emptied.
+  list.skipped = lines.length - list.length;
+  return list;
 }
 
 module.exports = async function handler(req, res) {
@@ -169,7 +172,9 @@ module.exports = async function handler(req, res) {
     const tz = process.env.PAY_TZ || 'Europe/Berlin';
     const payments = readPayments(req.body);
     if (payments === null) return fail(400, 'Bad amount');                       // one payment, unusable
-    if (!payments.length) return res.status(200).json({ ok: true, saved: 0 });   // empty queue: nothing to do
+    if (!payments.length) {   // empty queue, or only unusable lines (e.g. a manual test run: no amount)
+      return res.status(200).json(payments.skipped ? { ok: true, saved: 0, skipped: payments.skipped, note: 'Bad amount' } : { ok: true, saved: 0 });
+    }
 
     const data = doc.data || {};
     const accounts = Array.isArray(doc.accounts) ? doc.accounts : [];
@@ -204,7 +209,7 @@ module.exports = async function handler(req, res) {
       });
       saved++;
     }
-    if (!saved) return res.status(200).json(payments.length === 1 ? { ok: true, duplicate: true } : { ok: true, saved: 0, duplicates });
+    if (!saved) return res.status(200).json(payments.length === 1 && !payments.skipped ? { ok: true, duplicate: true } : { ok: true, saved: 0, duplicates, skipped: payments.skipped || 0 });
 
     // Append to data.<month>.daily without touching anything else in the document.
     const w = await fetch(api + `projects/${sa.project_id}/databases/(default)/documents:commit`, {
@@ -219,7 +224,7 @@ module.exports = async function handler(req, res) {
       }] })
     });
     if (!w.ok) throw new Error('write ' + w.status);
-    return res.status(200).json(payments.length === 1 && saved === 1 ? { ok: true } : { ok: true, saved, duplicates });
+    return res.status(200).json(payments.length === 1 && saved === 1 && !payments.skipped ? { ok: true } : { ok: true, saved, duplicates, skipped: payments.skipped || 0 });
   } catch (e) {
     console.error('pay failed:', e.message);
     return fail(500, 'Could not save');
