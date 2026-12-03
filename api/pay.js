@@ -1,9 +1,12 @@
 // Apple Pay auto-add.
 //
-// An iOS Shortcuts "Transaction" automation POSTs here after every Apple Pay payment:
+// An iOS Shortcuts "Wallet" automation POSTs here after every Apple Pay payment:
 //   POST /api/pay?u=<your Firebase user id>
 //   Authorization: Bearer <key created in the app's Settings>
 //   { "amount": "12,50 €", "merchant": "Rewe", "card": "Revolut" }
+// or, as plain text, one payment per line (the iPhone keeps a queue file for weak-signal shops):
+//   2026-12-03T19:30:00+01:00|12,50 €|Rewe|Revolut
+// Each payment gets an id from its time, amount and shop, so a payment sent twice is saved once.
 //
 // What it can do: add ONE expense to your budget. It never returns your data,
 // and it cannot change or delete anything.
@@ -81,9 +84,57 @@ function toValue(x) {
   return { nullValue: null };
 }
 
-function localDate(tz) {
+function localDate(tz, ms) {
   // en-CA formats as YYYY-MM-DD
-  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms ?? Date.now()));
+}
+
+// When the payment happened. Queued payments arrive later, so they carry their own time.
+// Anything missing, unreadable, older than 30 days or in the future counts as "now".
+function paymentTime(raw) {
+  const now = Date.now();
+  const t = Date.parse(String(raw || '').trim());
+  return Number.isFinite(t) && t <= now + 5 * 60000 && t >= now - 30 * 86400000 ? t : now;
+}
+
+// The same payment always gets the same id, so sending it twice (at the shop and again from the queue) saves it once.
+function paymentId(when, amount, merchant) {
+  return sha256hex(new Date(when).toISOString().slice(0, 16) + '|' + amount.toFixed(2) + '|' + merchant.toLowerCase()).slice(0, 20);
+}
+
+function makePayment(rawWhen, rawAmount, rawMerchant, rawCard) {
+  const amount = parseAmount(rawAmount);
+  if (!(amount > 0 && amount < 10000)) return null;
+  const merchant = cleanText(rawMerchant, 80) || 'Apple Pay';
+  const when = paymentTime(rawWhen);
+  return { when, amount, merchant, card: cleanText(rawCard, 80).toLowerCase(), pid: paymentId(when, amount, merchant) };
+}
+
+// Two request shapes:
+//   JSON  {"amount","merchant","card","at"?}  → one payment (null if unusable)
+//   text  one payment per line: time|amount|shop|card   (the iPhone queue file; empty lines ignored)
+// Returns a list of payments, or null for a single unusable payment.
+function readPayments(body) {
+  if (body && typeof body === 'object' && !Buffer.isBuffer(body)) {
+    const p = makePayment(body.at, body.amount, body.merchant, body.card);
+    return p ? [p] : null;
+  }
+  const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body ?? '');
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{')) { try { return readPayments(JSON.parse(trimmed)); } catch { return null; } }
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 100);
+  if (!lines.length) return [];
+  const list = [];
+  for (const line of lines) {
+    const parts = line.split('|');
+    if (parts.length < 3) continue;
+    // time | amount | shop (may itself contain "|") | card
+    const card = parts.length >= 4 ? parts[parts.length - 1] : '';
+    const shop = parts.slice(2, parts.length >= 4 ? -1 : undefined).join('|');
+    const p = makePayment(parts[0], parts[1], shop, card);
+    if (p) list.push(p);
+  }
+  return list.length ? list : (lines.length === 1 ? null : []);
 }
 
 module.exports = async function handler(req, res) {
@@ -115,55 +166,60 @@ module.exports = async function handler(req, res) {
 
     // Checked after the key on purpose: a manual run in Shortcuts (no payment, so no amount)
     // answers "Bad amount" only when the key is right, and "Wrong key" when it isn't.
-    let body = req.body;
-    if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
-    body = body || {};
-    const amount = parseAmount(body.amount);
-    if (!(amount > 0 && amount < 10000)) return fail(400, 'Bad amount');
-    const merchant = cleanText(body.merchant, 80) || 'Apple Pay';
-    const card = cleanText(body.card, 80).toLowerCase();
+    const tz = process.env.PAY_TZ || 'Europe/Berlin';
+    const payments = readPayments(req.body);
+    if (payments === null) return fail(400, 'Bad amount');                       // one payment, unusable
+    if (!payments.length) return res.status(200).json({ ok: true, saved: 0 });   // empty queue: nothing to do
 
-    const date = localDate(process.env.PAY_TZ || 'Europe/Berlin');
-    const [y, m] = date.split('-').map(Number);
-    const month = MONTHS[m - 1] + ' ' + y;
     const data = doc.data || {};
     const accounts = Array.isArray(doc.accounts) ? doc.accounts : [];
-
-    // Same shop + amount within 2 minutes → the automation fired twice; ignore.
-    const nowMs = Date.now();
-    const recent = ((data[month] || {}).daily || []).some(e =>
-      e && e.src === 'applepay' && e.desc === merchant && e.amount === amount && e.at && nowMs - Date.parse(e.at) < 120000);
-    if (recent) return res.status(200).json({ ok: true, duplicate: true });
-
-    // Category and account from your last entry with the same shop name.
-    let last = null;
-    for (const mk in data) for (const e of ((data[mk] || {}).daily || [])) {
-      if (e && String(e.desc || '').trim().toLowerCase() === merchant.toLowerCase() && (!last || e.date > last.date)) last = e;
-    }
     const names = accounts.map(a => a && a.name).filter(Boolean);
-    const byCard = card && names.find(n => card.includes(n.toLowerCase()) || n.toLowerCase().includes(card.split(' ')[0]));
-    const bank = byCard || (last && last.bank) || settings.lastAccount || names[0] || 'Card';
-    const category = (last && last.category) || 'Other Daily';
+    const seen = new Set();
+    for (const mk in data) for (const e of ((data[mk] || {}).daily || [])) if (e && e.pid) seen.add(e.pid);
 
-    const entry = {
-      id: Date.now().toString(36) + crypto.randomBytes(4).toString('hex'),
-      date, category, bank, desc: merchant, amount, src: 'applepay', at: new Date().toISOString()
-    };
+    const byMonth = {};
+    let saved = 0, duplicates = 0;
+    for (const p of payments) {
+      if (seen.has(p.pid)) { duplicates++; continue; }
+      // Same shop + amount within 2 minutes (older requests without a payment time): the automation fired twice.
+      const date = localDate(tz, p.when);
+      const month = MONTHS[Number(date.slice(5, 7)) - 1] + ' ' + date.slice(0, 4);
+      const twin = ((data[month] || {}).daily || []).some(e => e && e.src === 'applepay' && !e.pid && e.desc === p.merchant &&
+        e.amount === p.amount && e.at && Math.abs(p.when - Date.parse(e.at)) < 120000);
+      if (twin) { duplicates++; continue; }
+      seen.add(p.pid);
+
+      // Category and account from your last entry with the same shop name.
+      let last = null;
+      for (const mk in data) for (const e of ((data[mk] || {}).daily || [])) {
+        if (e && String(e.desc || '').trim().toLowerCase() === p.merchant.toLowerCase() && (!last || e.date > last.date)) last = e;
+      }
+      const byCard = p.card && names.find(n => p.card.includes(n.toLowerCase()) || n.toLowerCase().includes(p.card.split(' ')[0]));
+      const bank = byCard || (last && last.bank) || settings.lastAccount || names[0] || 'Card';
+      const category = (last && last.category) || 'Other Daily';
+      (byMonth[month] = byMonth[month] || []).push({
+        id: Date.now().toString(36) + crypto.randomBytes(4).toString('hex'),
+        date, category, bank, desc: p.merchant, amount: p.amount, src: 'applepay', pid: p.pid,
+        at: new Date(p.when).toISOString()
+      });
+      saved++;
+    }
+    if (!saved) return res.status(200).json(payments.length === 1 ? { ok: true, duplicate: true } : { ok: true, saved: 0, duplicates });
 
     // Append to data.<month>.daily without touching anything else in the document.
     const w = await fetch(api + `projects/${sa.project_id}/databases/(default)/documents:commit`, {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ writes: [{
-        transform: { document: docPath, fieldTransforms: [{
+        transform: { document: docPath, fieldTransforms: Object.keys(byMonth).map(month => ({
           fieldPath: 'data.`' + month + '`.daily',
-          appendMissingElements: { values: [toValue(entry)] }
-        }] },
+          appendMissingElements: { values: byMonth[month].map(toValue) }
+        })) },
         currentDocument: { exists: true }
       }] })
     });
     if (!w.ok) throw new Error('write ' + w.status);
-    return res.status(200).json({ ok: true });
+    return res.status(200).json(payments.length === 1 && saved === 1 ? { ok: true } : { ok: true, saved, duplicates });
   } catch (e) {
     console.error('pay failed:', e.message);
     return fail(500, 'Could not save');
