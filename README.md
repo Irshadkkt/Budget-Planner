@@ -29,3 +29,5 @@ Serve the folder (for example with VS Code Live Server) and open it on `localhos
 
 ## Apple Pay auto-add
 `api/pay.js` (a Vercel function in Frankfurt, `fra1`) adds each Apple Pay payment sent by an iOS Shortcuts automation. It can only add expenses. The key is created in Settings, and only its SHA-256 hash is stored. It needs the Vercel environment variable `FIREBASE_SERVICE_ACCOUNT` (never commit that file).
+
+**Weak signal:** iOS can stop the automation before the request goes out. So the automation first appends the payment to `budget-queue.txt` (in iCloud Drive → Shortcuts) as a line `time|amount|shop|card`, then sends it. A second automation sends the whole file once a day and empties it. Each payment gets an id from its time, amount and shop, so a payment that arrives twice is saved once, and the entry keeps the time of the payment, not of the upload.
