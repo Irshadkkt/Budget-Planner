@@ -1,0 +1,9 @@
+{
+  "name": "budget-planner",
+  "private": true,
+  "description": "Personal budget planner: single-page app on Firebase, with an Apple Pay auto-add API on Vercel",
+  "scripts": {
+    "test": "node tests/pay.test.js && node tests/queue.test.js"
+  },
+  "engines": { "node": ">=18" }
+}
